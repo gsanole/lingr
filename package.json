@@ -1,0 +1,68 @@
+{
+  "name": "lingr",
+  "displayName": "Lingr",
+  "description": "Code that lingers. See code being added, code being removed, and code removed in recent history, right where it lived.",
+  "version": "0.0.0",
+  "publisher": "gsanole",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gsanole/lingr"
+  },
+  "bugs": {
+    "url": "https://github.com/gsanole/lingr/issues"
+  },
+  "homepage": "https://github.com/gsanole/lingr#readme",
+  "engines": {
+    "vscode": "^1.95.0",
+    "node": ">=22.13.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {},
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "build:test": "node esbuild.mjs --tests",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && tsc -p tsconfig.integration.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:unit": "vitest run --coverage",
+    "test:integration": "npm run build && npm run build:test && node out/test/runTest.js",
+    "traceability": "node scripts/check-traceability.ts",
+    "traceability:release": "node scripts/check-traceability.ts --release",
+    "mutation": "stryker run",
+    "package": "vsce package",
+    "vscode:prepublish": "node esbuild.mjs --production"
+  },
+  "dependencies": {
+    "diff": "9.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@stryker-mutator/core": "10.2.0",
+    "@stryker-mutator/vitest-runner": "10.2.0",
+    "@types/mocha": "10.0.10",
+    "@types/node": "22.20.8",
+    "@types/vscode": "1.95.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "fast-check": "5.0.1",
+    "mocha": "12.0.3",
+    "ovsx": "1.5.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}
