@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Full CI suite
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+  publish:
+    name: Package and publish
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Traceability (zero todos)
+        run: npm run traceability:release
+      - name: Check the tag matches package.json
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="${tag%-pre}"
+          test "$version" = "$(node -p 'require("./package.json").version')" || {
+            echo "Tag $GITHUB_REF_NAME does not match package.json version"; exit 1; }
+          if [ "$tag" != "$version" ]; then echo "flags=--pre-release" >> "$GITHUB_OUTPUT"; fi
+      - name: Package
+        run: npx vsce package ${{ steps.version.outputs.flags }} --out lingr.vsix
+      - name: Publish to the VS Code Marketplace
+        run: npx vsce publish ${{ steps.version.outputs.flags }} --packagePath lingr.vsix
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      - name: Publish the same .vsix to Open VSX
+        run: npx ovsx publish lingr.vsix ${{ steps.version.outputs.flags }}
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lingr-vsix
+          path: lingr.vsix

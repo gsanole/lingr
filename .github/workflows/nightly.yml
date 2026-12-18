@@ -1,0 +1,73 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  mutation:
+    name: Stryker on the ghost builder
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Mutation tests on src/core/ghosts/
+        # Stryker refuses to run with nothing to mutate; the ghost builder lands in M1.
+        if: hashFiles('src/core/ghosts/**/*.ts') != ''
+        run: npm run mutation
+      - name: Upload mutation report
+        if: always() && hashFiles('reports/mutation/**') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutation-report
+          path: reports/mutation/
+
+  perf-trend:
+    name: Performance timings trend
+    runs-on: ubuntu-latest
+    env:
+      LINGR_PERF_LOG: ${{ github.workspace }}/reports/perf/timings.jsonl
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: mkdir -p reports/perf
+      - name: Core timing tests
+        run: npx vitest run test/perf
+      - name: VS Code timing tests
+        run: xvfb-run -a npm run test:integration
+      - name: Fetch the previous trend log
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh run list --workflow nightly.yml --branch "${{ github.ref_name }}" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$previous" ]; then
+            gh run download "$previous" --name perf-trend --dir reports/trend || echo "No previous trend log"
+          fi
+      - name: Append tonight's timings
+        run: |
+          mkdir -p reports/trend
+          node -e '
+            const fs = require("node:fs");
+            const lines = fs.readFileSync(process.env.LINGR_PERF_LOG, "utf8").trim().split("\n").filter(Boolean);
+            const entry = { date: new Date().toISOString(), sha: process.env.GITHUB_SHA, timings: lines.map((l) => JSON.parse(l)) };
+            fs.appendFileSync("reports/trend/trend.jsonl", JSON.stringify(entry) + "\n");
+          '
+          tail -n 5 reports/trend/trend.jsonl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: perf-trend
+          path: reports/trend/trend.jsonl
+          retention-days: 90

@@ -34,7 +34,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:unit": "vitest run --coverage",
-    "test:integration": "npm run build && npm run build:test && node out/test/runTest.js",
+    "test:integration": "npm run build && npm run build:test && node out/test/integration/runTest.js",
     "traceability": "node scripts/check-traceability.ts",
     "traceability:release": "node scripts/check-traceability.ts --release",
     "mutation": "stryker run",

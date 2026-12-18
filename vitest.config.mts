@@ -12,6 +12,8 @@ export default defineConfig({
       include: ["src/core/**/*.ts"],
       reporter: ["text", "json-summary", "lcov"],
       reportsDirectory: "coverage",
+      // Q-3: core engine line coverage is at least 90%.
+      thresholds: { lines: 90 },
     },
   },
 });
