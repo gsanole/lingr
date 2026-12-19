@@ -2,6 +2,7 @@
 // markers (FR-2, FR-8). A file is worked out again when it is opened, saved, changed on disk,
 // or committed, and when settings change; never while the user types (P-1).
 import * as vscode from "vscode";
+import { splitLines } from "../core/diff/diff";
 import { fileGhosts } from "../core/ghosts/file";
 import type { Settings } from "../core/settings";
 import { fileMarks, type Mark, type WorkingChanges, workingChanges } from "../core/surface/marks";
@@ -21,6 +22,8 @@ export interface RefreshEvent {
 export interface Shown {
   /** The document version this was worked out for. */
   version: number;
+  /** The document's lines then: the marks' anchors refer to them. */
+  lines: readonly string[];
   incoming: readonly number[];
   marks: readonly Mark[];
 }
@@ -136,6 +139,7 @@ export class Surface implements vscode.Disposable {
     if (this.#gone(document)) return;
     const shown: Shown = {
       version,
+      lines: splitLines(current),
       incoming: working.incoming,
       marks: fileMarks(ghosts, working, current),
     };

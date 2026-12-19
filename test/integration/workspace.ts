@@ -193,3 +193,39 @@ export async function resetSettings(): Promise<void> {
   }
   await setSetting("workbench", "colorTheme", undefined);
 }
+
+/** Opens `path`, then its Lingr view beside it; returns both editors once the view is shown. */
+export async function openView(
+  path: string,
+): Promise<{ source: vscode.TextEditor; view: vscode.TextEditor }> {
+  const source = await open(path);
+  await vscode.commands.executeCommand("lingr.openView");
+  let view: vscode.TextEditor | undefined;
+  await until(() => {
+    view = vscode.window.visibleTextEditors.find(
+      (editor) =>
+        editor.document.uri.scheme === "lingr" &&
+        editor.document.uri.query === source.document.uri.toString(),
+    );
+    return Promise.resolve(view !== undefined);
+  });
+  assert.ok(view);
+  return { source, view };
+}
+
+/** The view's text lines, once `ready` holds for them. */
+export async function untilViewText(
+  view: vscode.TextEditor,
+  ready: (lines: string[]) => boolean,
+): Promise<string[]> {
+  let lines: string[] = [];
+  try {
+    await until(() => {
+      lines = view.document.getText().split("\n");
+      return Promise.resolve(ready(lines));
+    });
+  } catch {
+    throw new Error(`the Lingr view never matched; last: ${JSON.stringify(lines)}`);
+  }
+  return lines;
+}

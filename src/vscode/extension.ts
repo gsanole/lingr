@@ -7,6 +7,13 @@ import type { Mark } from "../core/surface/marks";
 import { PEEK_SCHEME, RemovedLines, SHOW_REMOVED } from "./codelens";
 import { Decorations, type IncomingStyle } from "./decorations";
 import { watchWorkspace } from "./events";
+import {
+  LingrView,
+  OPEN_VIEW,
+  VIEW_SCHEME,
+  type ViewLineReport,
+  type ViewStyle,
+} from "./lingrView";
 import { Folders, storeFor } from "./folders";
 import { loadSettings, SECTION, updateSetting } from "./settings";
 import { StatusBar, TOGGLE } from "./statusBar";
@@ -28,6 +35,11 @@ export interface LingrApi {
   statusBar(): { text: string; tooltip: string; command: string | undefined };
   /** Warnings shown to the user this session. */
   warnings(): readonly string[];
+  /** What each line of an open Lingr view shows. */
+  viewLines(view: vscode.Uri): readonly ViewLineReport[] | undefined;
+  viewStyle(): ViewStyle;
+  /** Lines of a Lingr view whose attribution a click showed, and clicks on its header. */
+  viewClicks(): { attribution: readonly number[]; lookback: number };
 }
 
 export function activate(context: vscode.ExtensionContext): LingrApi {
@@ -69,19 +81,25 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     settings: () => settings,
     report,
   });
+  const view = new LingrView({
+    surface,
+    settings: () => settings,
+    palette: () => paletteFor(settings),
+    setLookback,
+    report,
+  });
   const statusBar = new StatusBar();
   statusBar.update(settings.enabled);
 
   let clock: ReturnType<typeof setInterval> | undefined;
-  const repaint = (): void => {
+  const setPalette = (): void => {
     decorations.setPalette(paletteFor(settings));
+    view.setPalette(paletteFor(settings));
+  };
+  const repaint = (): void => {
+    setPalette();
     clearInterval(clock);
-    clock =
-      settings.theme === "time"
-        ? setInterval(() => {
-            decorations.setPalette(paletteFor(settings));
-          }, CLOCK_MS)
-        : undefined;
+    clock = settings.theme === "time" ? setInterval(setPalette, CLOCK_MS) : undefined;
   };
   repaint();
 
@@ -90,13 +108,20 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     decorations,
     lenses,
     surface,
+    view,
     statusBar,
+    surface.onDidRefresh((event) => {
+      view.sourceChanged(vscode.Uri.parse(event.uri));
+    }),
     new vscode.Disposable(() => {
       clearInterval(clock);
     }),
     vscode.languages.registerCodeLensProvider({ scheme: "file" }, lenses),
     vscode.languages.registerHoverProvider({ scheme: "file" }, lenses),
     vscode.workspace.registerTextDocumentContentProvider(PEEK_SCHEME, lenses),
+    vscode.workspace.registerTextDocumentContentProvider(VIEW_SCHEME, view),
+    vscode.languages.registerHoverProvider({ scheme: VIEW_SCHEME }, view),
+    vscode.commands.registerCommand(OPEN_VIEW, () => guarded(() => view.open())),
     vscode.commands.registerCommand(CLEAR_COMMAND, () =>
       guarded(async () => {
         if (await clearSnapshots()) await surface.refreshVisible("clear");
@@ -117,14 +142,14 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
       warnClamped(read.clamped);
       statusBar.update(settings.enabled);
       repaint();
+      const lookbackChanged =
+        before.sessionLookbackMinutes !== settings.sessionLookbackMinutes ||
+        before.commitLookback !== settings.commitLookback;
       if (!settings.enabled) surface.clear();
       else if (!before.enabled) void surface.refreshVisible("toggle");
-      else if (
-        before.sessionLookbackMinutes !== settings.sessionLookbackMinutes ||
-        before.commitLookback !== settings.commitLookback
-      ) {
-        void surface.refreshVisible("settings");
-      }
+      else if (lookbackChanged) void surface.refreshVisible("settings");
+      // AC-9.4: the view's header shows the look-backs; AC-11.3: off shows no marks.
+      if (lookbackChanged || before.enabled !== settings.enabled) view.allChanged();
     }),
     vscode.window.onDidChangeActiveColorTheme(repaint),
     vscode.window.onDidChangeVisibleTextEditors(() => {
@@ -155,6 +180,9 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     incomingStyle: () => decorations.style,
     statusBar: () => statusBar.state,
     warnings: () => warnings,
+    viewLines: (uri) => view.report(uri),
+    viewStyle: () => view.style,
+    viewClicks: () => view.clicks,
   };
 }
 
