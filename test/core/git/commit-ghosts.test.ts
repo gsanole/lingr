@@ -141,7 +141,39 @@ describe("FR-4 Commit ghosts", () => {
     expect(ghosts.map(label)).toEqual(["b@0-1", "L@0-2"]);
   });
 
-  test.todo(
-    "AC-4.5: a SHA-256 repository gives the same ghosts, attribution and short hashes as SHA-1",
-  );
+  test("AC-4.5: a SHA-256 repository gives the same ghosts, attribution and short hashes as SHA-1", async () => {
+    const history = (objectFormat: "sha1" | "sha256") =>
+      fixture({ objectFormat })
+        .commit("a.txt", lines("a", "L", "b", "M", "c", "d", "e"))
+        .commit("a.txt", lines("a", "b", "M", "c", "d", "e"), { author: "Dana" })
+        .rename("a.txt", "b.txt")
+        .commit("b.txt", lines("a", "b", "c", "d", "e"), { message: "Drop M" });
+    const [sha1, sha256] = await Promise.all([build(history("sha1")), build(history("sha256"))]);
+    const [old, next] = await Promise.all([
+      ghostsIn(sha1, "b.txt", 3),
+      ghostsIn(sha256, "b.txt", 3),
+    ]);
+    const commitOf = (g: Ghost) =>
+      g.attribution.kind === "commit" ? g.attribution.commit : undefined;
+    // Same ghosts and attribution apart from the hashes themselves.
+    const withoutHashes = (gs: Ghost[]) =>
+      gs.map((g) => ({ ...g, attribution: { ...g.attribution, commit: undefined } }));
+    expect(withoutHashes(next)).toEqual(withoutHashes(old));
+    expect(next.map(label)).toEqual(["L@0-3", "M@1-1"]);
+    for (const [ghosts, repo, length] of [
+      [old, sha1, 40],
+      [next, sha256, 64],
+    ] as const) {
+      for (const g of ghosts) {
+        const commit = commitOf(g);
+        expect(commit?.hash).toHaveLength(length);
+        expect(commit?.hash.startsWith(commit.shortHash)).toBe(true);
+        // The short hash is git's own abbreviation for this repository.
+        const git = gitRunner({ gitPath: "git", cwd: repo.dir });
+        expect(commit?.shortHash).toBe(
+          (await git(["rev-parse", "--short", commit?.hash ?? ""])).trim(),
+        );
+      }
+    }
+  });
 });
