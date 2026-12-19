@@ -1,7 +1,28 @@
-import { describe, test } from "vitest";
+import { describe, expect, test } from "vitest";
+import { traceGhosts } from "../../../src/core/ghosts/trace";
+
+/** Each version is written as a space-separated list of lines, oldest first. */
+const history = (...versions: string[]) => versions.map((v) => (v === "" ? [] : v.split(" ")));
+
+/** Ghosts as "text@anchor", in display order. The anchor is the current-file line index. */
+const ghosts = (...versions: string[]) =>
+  traceGhosts(history(...versions)).map((g) => `${g.text}@${String(g.anchor)}`);
 
 describe("FR-5 Ghost placement", () => {
-  test.todo("AC-5.1: a ghost follows its anchor line when later edits move it");
+  test("AC-5.1: a ghost follows its anchor line when later edits move it", () => {
+    // x is removed after b; then two lines are inserted above b.
+    expect(ghosts("a b x c", "a b c", "n m a b c")).toEqual(["x@3"]);
+    // x is removed after b; then lines are inserted below b, which do not move it.
+    expect(ghosts("a b x c", "a b c", "a b n c")).toEqual(["x@1"]);
+    // x is removed after b; then b moves up because a, above it, is removed.
+    expect(ghosts("z a b x", "z a b", "z b")).toEqual(["a@0", "x@1"]);
+  });
+
+  test("AC-5.1: a ghost removed in the last version anchors on the line before it", () => {
+    expect(ghosts("a x b", "a b")).toEqual(["x@0"]);
+    expect(ghosts("a b x", "a b")).toEqual(["x@1"]);
+  });
+
   test.todo("AC-5.2: a ghost whose anchor was removed attaches to the next surviving line above");
   test.todo("AC-5.3: a ghost with no surviving line above appears at the top of the file");
   test.todo("AC-5.4: ghosts sharing an anchor keep their original order, oldest removal last");
