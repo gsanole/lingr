@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   choosePalette,
+  colorsFor,
   contrastRatio,
   hue,
   PALETTES,
@@ -128,5 +129,15 @@ describe("FR-10 Palettes (core)", () => {
     expect(hue("#0000FF")).toBe(240);
     expect(hue("#FF00FF")).toBe(300);
     expect(hue("#808080")).toBe(0);
+  });
+});
+
+describe("D-7 Color overrides (core)", () => {
+  test("D-7: lingr.colors.* replace a palette's colors, and only the ones set", () => {
+    expect(colorsFor("light", {})).toEqual(PALETTES.light);
+    expect(colorsFor("dark", { ghost: "#123456" })).toEqual({ ...PALETTES.dark, ghost: "#123456" });
+    expect(
+      colorsFor("light", { incoming: "#000001", removing: "#000002", ghost: "#000003" }),
+    ).toEqual({ incoming: "#000001", removing: "#000002", ghost: "#000003" });
   });
 });

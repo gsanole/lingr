@@ -94,4 +94,28 @@ suite("FR-10 Palettes", () => {
     assert.equal(style.bar, HIGH_CONTRAST.incoming);
     assert.equal(style.tint, undefined);
   });
+
+  test("D-7: lingr.colors.* override the palette's colors without a reload, and a bad value is ignored with a warning", async () => {
+    await setSetting("lingr", "theme", "light");
+    await untilPalette("light");
+
+    await setSetting("lingr", "colors.incoming", "#112233");
+    await setSetting("lingr", "colors.ghost", "#445566");
+    await until(() => Promise.resolve(lingr.incomingStyle().bar === "#112233"));
+    assert.equal(lingr.incomingStyle().tint, "#11223314");
+    await until(() => Promise.resolve(lingr.viewStyle().ghost === "#445566"));
+    assert.equal(lingr.viewStyle().removing, PALETTES.light.removing);
+
+    const before = lingr.warnings().length;
+    await setSetting("lingr", "colors.beingRemoved", "orange");
+    await until(() => Promise.resolve(lingr.warnings().length > before));
+    assert.deepEqual(lingr.warnings().slice(before), [
+      "Lingr: lingr.colors.beingRemoved must be a color like #6639BA; using Lingr's own color.",
+    ]);
+    assert.equal(lingr.viewStyle().removing, PALETTES.light.removing);
+
+    // Cleared, the palette's own colors come back.
+    await setSetting("lingr", "colors.incoming", undefined);
+    await until(() => Promise.resolve(lingr.incomingStyle().bar === PALETTES.light.incoming));
+  });
 });

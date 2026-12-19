@@ -206,6 +206,9 @@ export async function resetSettings(): Promise<void> {
     "theme",
     "dayStart",
     "nightStart",
+    "colors.incoming",
+    "colors.beingRemoved",
+    "colors.ghost",
   ]) {
     await setSetting("lingr", key, undefined);
   }

@@ -1,7 +1,17 @@
 // Incoming-line decorations (FR-1) in the chosen palette (FR-10): a solid gutter bar and an
 // 8% background tint, or the editor's own colors in high-contrast themes (AC-10.6).
 import * as vscode from "vscode";
-import { PALETTES, type PaletteName } from "../core/palette";
+import { type ColorOverrides, colorsFor, type PaletteName } from "../core/palette";
+
+/** The palette in use and the user's `lingr.colors.*` overrides (FR-10, D-7). */
+export interface Look {
+  palette: PaletteName;
+  colors: ColorOverrides;
+}
+
+/** Whether two looks paint the same. */
+export const sameLook = (a: Look, b: Look): boolean =>
+  a.palette === b.palette && JSON.stringify(a.colors) === JSON.stringify(b.colors);
 
 /** 8% opacity, as two hex digits (D-7). */
 const TINT = "14";
@@ -21,11 +31,12 @@ export interface IncomingStyle {
   tint: string | undefined;
 }
 
-export function incomingStyle(palette: PaletteName): IncomingStyle {
+/** High contrast keeps the editor's own colors, overrides or not (AC-10.6). */
+export function incomingStyle({ palette, colors }: Look): IncomingStyle {
   if (palette === "highContrast") {
     return { palette, bar: HIGH_CONTRAST.incoming, tint: undefined };
   }
-  const color = PALETTES[palette].incoming;
+  const color = colorsFor(palette, colors).incoming;
   return { palette, bar: color, tint: `${color}${TINT}` };
 }
 
@@ -54,13 +65,15 @@ export function decorationType(style: IncomingStyle): vscode.TextEditorDecoratio
 }
 
 export class Decorations implements vscode.Disposable {
+  #look: Look;
   #style: IncomingStyle;
   #type: vscode.TextEditorDecorationType;
   /** The incoming lines last set on each editor. */
   readonly #applied = new Map<vscode.TextEditor, readonly number[]>();
 
-  constructor(palette: PaletteName) {
-    this.#style = incomingStyle(palette);
+  constructor(look: Look) {
+    this.#look = look;
+    this.#style = incomingStyle(look);
     this.#type = decorationType(this.#style);
   }
 
@@ -68,11 +81,12 @@ export class Decorations implements vscode.Disposable {
     return this.#style;
   }
 
-  /** Switches palette without a reload, repainting every visible editor (AC-10.2). */
-  setPalette(palette: PaletteName): void {
-    if (palette === this.#style.palette) return;
+  /** Switches palette or colors without a reload, repainting every visible editor (AC-10.2). */
+  setLook(look: Look): void {
+    if (sameLook(look, this.#look)) return;
+    this.#look = look;
     this.#type.dispose();
-    this.#style = incomingStyle(palette);
+    this.#style = incomingStyle(look);
     this.#type = decorationType(this.#style);
     for (const [editor, lines] of this.#visible()) this.apply(editor, lines);
   }

@@ -7,7 +7,7 @@ import type { FileNote } from "../core/status";
 import { ensureStoreIgnored } from "../core/snapshots/gitignore";
 import type { Mark } from "../core/surface/marks";
 import { PEEK_SCHEME, RemovedLines, SHOW_REMOVED } from "./codelens";
-import { Decorations, type IncomingStyle } from "./decorations";
+import { Decorations, type IncomingStyle, type Look } from "./decorations";
 import { watchWorkspace } from "./events";
 import {
   LingrView,
@@ -62,7 +62,8 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
       void vscode.window.showWarningMessage(message);
     }
   };
-  warnClamped(loadSettings().clamped);
+  const first = loadSettings();
+  warnClamped([...first.clamped, ...first.invalidColors]);
   const errors: string[] = [];
   const inFolder = (folder: Folder) => (document: vscode.TextDocument) =>
     folder.pathOf(document.uri.fsPath) !== undefined;
@@ -91,7 +92,7 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     exclude: (folder) => loadSettings(folder).settings.exclude,
     report,
   });
-  const decorations = new Decorations(paletteFor(settings));
+  const decorations = new Decorations(lookFor(settings));
   const lenses = new RemovedLines({ marks: (uri) => surface.marks(uri) });
   const surface: Surface = new Surface({
     folders,
@@ -103,7 +104,7 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
   const view = new LingrView({
     surface,
     settings: () => settings,
-    palette: () => paletteFor(settings),
+    look: () => lookFor(settings),
     setLookback,
     report,
   });
@@ -117,8 +118,8 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
 
   let clock: ReturnType<typeof setInterval> | undefined;
   const setPalette = (): void => {
-    decorations.setPalette(paletteFor(settings));
-    view.setPalette(paletteFor(settings));
+    decorations.setLook(lookFor(settings));
+    view.setLook(lookFor(settings));
   };
   const repaint = (): void => {
     setPalette();
@@ -165,7 +166,7 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
       const before = settings;
       const read = loadSettings();
       settings = read.settings;
-      warnClamped(read.clamped);
+      warnClamped([...read.clamped, ...read.invalidColors]);
       updateStatus();
       repaint();
       const lookbackChanged =
@@ -224,18 +225,23 @@ const THEME_KINDS: Record<vscode.ColorThemeKind, ThemeKind> = {
   [vscode.ColorThemeKind.HighContrastLight]: "highContrastLight",
 };
 
-function paletteFor(settings: Settings) {
+/** The palette for the theme and time, with the user's `lingr.colors.*` (FR-10, D-7). */
+function lookFor(settings: Settings): Look {
   const now = new Date();
-  return choosePalette({
+  const palette = choosePalette({
     theme: settings.theme,
     kind: THEME_KINDS[vscode.window.activeColorTheme.kind],
     minute: now.getHours() * 60 + now.getMinutes(),
     dayStart: settings.dayStart,
     nightStart: settings.nightStart,
   });
+  return { palette, colors: settings.colors };
 }
 
 function clampMessage(key: string, settings: Settings): string {
+  if (key.startsWith("colors.")) {
+    return `Lingr: lingr.${key} must be a color like #6639BA; using Lingr's own color.`;
+  }
   return key === "commitLookback"
     ? `Lingr: lingr.commitLookback must be between 0 and 10; using ${String(settings.commitLookback)}.`
     : `Lingr: lingr.sessionLookbackMinutes must be between 0 and 1440; using ${String(settings.sessionLookbackMinutes)}.`;

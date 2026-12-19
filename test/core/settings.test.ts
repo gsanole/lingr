@@ -97,6 +97,36 @@ describe("FR-10, FR-11 Theme and toggle settings (core)", () => {
       dayStart: 420,
       nightStart: 1140,
       exclude: [],
+      colors: {},
     });
+  });
+});
+
+describe("D-7 Color settings (core)", () => {
+  test("D-7: lingr.colors.incoming, beingRemoved and ghost are unset by default", () => {
+    expect(readSettings(() => undefined).settings.colors).toEqual({});
+    expect(DEFAULT_SETTINGS.colors).toEqual({});
+  });
+
+  test("D-7: a color is a #RRGGBB hex value", () => {
+    const values: Record<string, unknown> = {
+      "colors.incoming": "#0A0B0C",
+      "colors.beingRemoved": "#abcdef",
+      "colors.ghost": "",
+    };
+    const read = readSettings((key) => values[key]);
+    expect(read.settings.colors).toEqual({ incoming: "#0A0B0C", removing: "#abcdef" });
+    expect(read.invalidColors).toEqual([]);
+  });
+
+  test("D-7: a value that is not a #RRGGBB color is ignored and reported", () => {
+    const values: Record<string, unknown> = {
+      "colors.incoming": "blue",
+      "colors.beingRemoved": "#abc",
+      "colors.ghost": 7,
+    };
+    const read = readSettings((key) => values[key]);
+    expect(read.settings.colors).toEqual({});
+    expect(read.invalidColors).toEqual(["colors.incoming", "colors.beingRemoved", "colors.ghost"]);
   });
 });

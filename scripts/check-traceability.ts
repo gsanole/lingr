@@ -44,7 +44,8 @@ export interface SourceFile {
 }
 
 const REQUIRED_PREFIXES = ["AC", "P", "S", "C", "Q"];
-const KNOWN_ONLY_PREFIXES = ["T"];
+// Test design (T-n) and decisions (D-n) may be named by tests but need none.
+const KNOWN_ONLY_PREFIXES = ["T", "D"];
 const ID_IN_BULLET = /^- \*\*([A-Z]+-\d+(?:\.\d+)?)\*\*/;
 const ID_IN_TABLE_ROW = /^\|\s*([A-Z]+-\d+(?:\.\d+)?)\s*\|/;
 const ID_AT_NAME_START = /^([A-Z]+-\d+(?:\.\d+)?): /;
