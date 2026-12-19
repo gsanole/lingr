@@ -21,7 +21,7 @@ export interface RecorderOptions {
   schedule?: (action: () => void, ms: number) => () => void;
   /** The editor's text for a file with unsaved edits; undefined when it has none (AC-7.4). */
   unsaved?: (file: string) => string | undefined;
-  /** Told each time a file's snapshots were written, with its absolute path. */
+  /** Told each time a disk change was snapshotted, with the file's absolute path. */
   recorded?: (file: string) => void;
   /** Receives errors, which never stop later events from being recorded. */
   report?: (error: unknown) => void;
@@ -52,14 +52,16 @@ export class Recorder {
     this.#options = options;
   }
 
-  /** The editor saved `file` (absolute or workspace-relative). */
-  saved(file: string): void {
-    this.#enqueue(async () => {
+  /**
+   * The editor saved `file` (absolute or workspace-relative). Resolves once the save is
+   * recorded, or found not eligible; errors go to `report`.
+   */
+  saved(file: string): Promise<void> {
+    return this.#enqueue(async () => {
       const eligible = await readEligible(this.#options.workspace, file);
       if (!eligible.ok) return;
       this.#saved.set(eligible.path, sha256(eligible.content));
       await this.#write(eligible.path, eligible.content, "you");
-      this.#options.recorded?.(resolve(this.#options.workspace.root, file));
     });
   }
 
@@ -72,7 +74,7 @@ export class Recorder {
     const schedule = this.#options.schedule ?? realTimer;
     const cancel = schedule(() => {
       this.#batches.delete(absolute);
-      this.#enqueue(() => this.#external(absolute));
+      void this.#enqueue(() => this.#external(absolute));
     }, BATCH_MS);
     this.#batches.set(absolute, cancel);
   }
@@ -107,9 +109,10 @@ export class Recorder {
     });
   }
 
-  #enqueue(step: () => Promise<void>): void {
+  #enqueue(step: () => Promise<void>): Promise<void> {
     this.#queue = this.#queue.then(step).catch((error: unknown) => {
       (this.#options.report ?? console.error)(error);
     });
+    return this.#queue;
   }
 }

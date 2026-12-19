@@ -72,7 +72,7 @@ describe("D-5 Recording saves and disk changes", () => {
     const { recorder: r } = recorder();
     await writeFile(file("a.py"), "a\nc\n");
 
-    r.saved(file("a.py"));
+    void r.saved(file("a.py"));
     await r.idle();
 
     expect(await sources("a.py")).toEqual([{ text: "a\nc\n", source: "you" }]);
@@ -121,7 +121,7 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("notes.md")).toEqual([{ text: "new notes\n", source: "external" }]);
   });
 
-  test("AC-7.3: each snapshot is announced once written, so open editors can update", async () => {
+  test("AC-7.3: each External snapshot is announced once written, so open editors can update", async () => {
     const announced: string[] = [];
     const storedWhenAnnounced: Promise<unknown>[] = [];
     const { recorder: r, scheduler } = recorder({
@@ -130,9 +130,6 @@ describe("D-5 Recording saves and disk changes", () => {
         storedWhenAnnounced.push(sources("a.py"));
       },
     });
-    await writeFile(file("a.py"), "a\n");
-    r.saved(file("a.py"));
-    await r.idle();
     await writeFile(file("a.py"), "agent\n");
     r.changed(file("a.py"));
     scheduler.fire();
@@ -142,21 +139,38 @@ describe("D-5 Recording saves and disk changes", () => {
     scheduler.fire();
     await r.idle();
 
-    expect(announced).toEqual([file("a.py"), file("a.py")]);
+    expect(announced).toEqual([file("a.py")]);
     expect(await Promise.all(storedWhenAnnounced)).toEqual([
-      [{ text: "a\n", source: "you" }],
-      [
-        { text: "a\n", source: "you" },
-        { text: "agent\n", source: "external" },
-      ],
+      [{ text: "agent\n", source: "external" }],
     ]);
+  });
+
+  test("AC-7.2: a save resolves once its snapshot is written", async () => {
+    const announced: string[] = [];
+    const { recorder: r } = recorder({ recorded: (path) => announced.push(path) });
+    await writeFile(file("a.py"), "mine\n");
+
+    await r.saved(file("a.py"));
+
+    expect(await sources("a.py")).toEqual([{ text: "mine\n", source: "you" }]);
+    expect(announced).toEqual([]);
+  });
+
+  test("T-7: a save that fails still resolves, and the error is reported", async () => {
+    const failing = { write: () => Promise.reject(new Error("disk full")) };
+    const { recorder: r, errors } = recorder({ store: failing });
+    await writeFile(file("a.py"), "mine\n");
+
+    await r.saved(file("a.py"));
+
+    expect(errors).toHaveLength(1);
   });
 
   test("AC-7.2: the disk change caused by an editor save matches its hash and is not External", async () => {
     // Typing goes on after the save: the save's own write must not snapshot that text.
     const { recorder: r, scheduler } = recorder({ unsaved: () => "saved\nstill typing\n" });
     await writeFile(file("a.py"), "saved\n");
-    r.saved(file("a.py"));
+    void r.saved(file("a.py"));
     r.changed(file("a.py"));
     scheduler.fire();
     await r.idle();
@@ -169,7 +183,7 @@ describe("D-5 Recording saves and disk changes", () => {
     const step = async (text: string, how: "saved" | "changed"): Promise<void> => {
       clock += 1;
       await writeFile(file("a.py"), text);
-      if (how === "saved") r.saved(file("a.py"));
+      if (how === "saved") void r.saved(file("a.py"));
       r.changed(file("a.py"));
       scheduler.fire();
       await r.idle();
@@ -223,7 +237,7 @@ describe("D-5 Recording saves and disk changes", () => {
     });
     await writeFile(file("a.py"), "a\nc\n");
 
-    r.saved(file("a.py"));
+    void r.saved(file("a.py"));
     await r.idle();
 
     expect(asked).toEqual(["a.py"]);
@@ -238,7 +252,7 @@ describe("D-5 Recording saves and disk changes", () => {
     await writeFile(file("debug.log"), "ignored\n");
     await writeFile(file(".env"), "SECRET=1\n");
 
-    r.saved(file("debug.log"));
+    void r.saved(file("debug.log"));
     r.changed(file(".env"));
     r.changed(file(join(".lingr", "index", "x.jsonl")));
     r.changed(file(join(".git", "index")));
@@ -258,8 +272,8 @@ describe("D-5 Recording saves and disk changes", () => {
     });
     await writeFile(file("notes.md"), "later\n");
 
-    r.saved(file("a.py"));
-    r.saved(file("notes.md"));
+    void r.saved(file("a.py"));
+    void r.saved(file("notes.md"));
     await r.idle();
 
     expect(errors).toHaveLength(1);
