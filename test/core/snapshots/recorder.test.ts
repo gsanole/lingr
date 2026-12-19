@@ -220,7 +220,7 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources(".env")).toEqual([]);
   });
 
-  test("AC-13.4: a failing step is reported and later events are still recorded", async () => {
+  test("T-7: a failing step is reported and later events are still recorded", async () => {
     const { recorder: r, errors } = recorder({
       baseline: (path) =>
         path === "a.py" ? Promise.reject(new Error("git failed")) : Promise.resolve(undefined),
