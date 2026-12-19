@@ -40,5 +40,9 @@ export function traceGhosts(chain: readonly (readonly string[])[]): TracedGhost[
     ghosts = ghosts.map((g) => ({ ...g, anchor: g.anchor < 0 ? -1 : (mapOld[g.anchor] ?? -1) }));
     ghosts.push(...removed);
   }
-  return ghosts.sort((a, b) => a.anchor - b.anchor);
+  return ghosts.sort(
+    // AC-5.4: by anchor; at one anchor the newest removal first and the oldest last;
+    // lines removed together keep their file order.
+    (a, b) => a.anchor - b.anchor || b.removedBy - a.removedBy || a.line - b.line,
+  );
 }

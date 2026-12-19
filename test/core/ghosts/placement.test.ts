@@ -52,5 +52,22 @@ describe("FR-5 Ghost placement", () => {
     // Every line is removed, so the current file is empty.
     expect(anchorOf("x", "a x", "a", "")).toBe(-1);
   });
-  test.todo("AC-5.4: ghosts sharing an anchor keep their original order, oldest removal last");
+  test("AC-5.4: ghosts sharing an anchor keep their original order, oldest removal last", () => {
+    // Lines removed together keep their file order.
+    expect(ghosts("a x y z b", "a b")).toEqual(["x@0", "y@0", "z@0"]);
+    // Two removals after the same anchor: the newer one first, the oldest last.
+    expect(ghosts("a x b", "a b", "a y b", "a b")).toEqual(["y@0", "x@0"]);
+    // A removed anchor joins the ghosts it carried; the older ghost x stays last.
+    expect(ghosts("a b x", "a b", "a")).toEqual(["b@0", "x@0"]);
+    // Three removals at the top of the file.
+    expect(ghosts("p q a", "a", "r a", "a", "s t a", "a")).toEqual([
+      "s@-1",
+      "t@-1",
+      "r@-1",
+      "p@-1",
+      "q@-1",
+    ]);
+    // Ghosts at different anchors are listed by anchor.
+    expect(ghosts("a x b y c", "a b c")).toEqual(["x@0", "y@1"]);
+  });
 });
