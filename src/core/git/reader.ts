@@ -30,28 +30,42 @@ export class CommitReader {
   /** The last `count` commits that touched `path` up to `head`, oldest first. */
   async recentChanges(path: string, head: string, count: number): Promise<CommitChange[]> {
     if (count <= 0) return [];
-    const hashes = await this.#list(path, head, count);
+    const listed = await this.#list(path, head, count);
     const changes: CommitChange[] = [];
-    for (const hash of hashes.reverse()) changes.push(await this.#read(hash, path));
+    for (const { hash, paths } of listed.reverse()) changes.push(await this.#read(hash, paths));
     return changes;
   }
 
-  async #list(path: string, head: string, count: number): Promise<string[]> {
+  /**
+   * Lists the commits, newest first, with the file's path in each: one path, or the old and
+   * the new path for a rename (AC-4.4).
+   */
+  async #list(path: string, head: string, count: number): Promise<ListedCommit[]> {
     const out = await this.#git([
       "log",
       "--follow",
       "--no-merges",
       "--no-show-signature",
-      "--format=%H",
+      "-M",
+      "--name-status",
+      "-z",
+      "--format=%x1e%H",
       `-n${String(count)}`,
       head,
       "--",
       path,
     ]);
-    return out.split("\n").filter((line) => line !== "");
+    // Each record: hash NUL, newline, status NUL, then one or two paths, each NUL-terminated.
+    return out
+      .split("\x1e")
+      .slice(1)
+      .map((record) => {
+        const [hash = "", , ...paths] = record.split("\0");
+        return { hash, paths: paths.filter((p) => p !== "") };
+      });
   }
 
-  async #read(hash: string, path: string): Promise<CommitChange> {
+  async #read(hash: string, paths: readonly string[]): Promise<CommitChange> {
     const out = await this.#git([
       "show",
       "--no-renames",
@@ -63,7 +77,7 @@ export class CommitReader {
       "--format=%H%x00%h%x00%an%x00%at%x00%B%x00",
       hash,
       "--",
-      path,
+      ...paths,
     ]);
     const fields = out.split("\0");
     const [full = "", short = "", author = "", seconds = "0", message = ""] = fields;
@@ -79,12 +93,25 @@ export class CommitReader {
   }
 }
 
-/** The file's lines before and after, from a full-context patch of one file. */
+interface ListedCommit {
+  hash: string;
+  paths: string[];
+}
+
+/**
+ * The file's lines before and after, from a full-context patch. With renames off, a rename is
+ * a deleted old path (all "-") and a new path (all "+"), so it parses the same way.
+ */
 function parsePatch(patch: string): { before: string[]; after: string[] } {
   const before: string[] = [];
   const after: string[] = [];
   let inHunk = false;
   for (const raw of patch.split("\n")) {
+    // A new file section starts with headers ("--- a/x", "+++ b/x") that are not content.
+    if (raw.startsWith("diff --git ")) {
+      inHunk = false;
+      continue;
+    }
     if (raw.startsWith("@@")) {
       inHunk = true;
       continue;

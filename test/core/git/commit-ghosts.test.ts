@@ -90,7 +90,29 @@ describe("FR-4 Commit ghosts", () => {
     expect(await ghostsIn(repo, "a.txt", 0)).toEqual([]);
     expect((await ghostsIn(repo, "a.txt", 1)).map(label)).toEqual(["L@0-1"]);
   });
-  test.todo("AC-4.4: ghosts from before a rename within the look-back are still shown");
+
+  test("AC-4.4: ghosts from before a rename within the look-back are still shown", async () => {
+    const repo = await build(
+      fixture()
+        .commit("a.py", lines("a", "L", "b", "M", "c", "d", "e"))
+        .commit("a.py", lines("a", "b", "M", "c", "d", "e"))
+        .rename("a.py", "b.py")
+        .commit("b.py", lines("a", "b", "c", "d", "e")),
+    );
+    // The rename itself counts as a commit touching the file (age 2).
+    expect((await ghostsIn(repo, "b.py", 3)).map(label)).toEqual(["L@0-3", "M@1-1"]);
+    expect((await ghostsIn(repo, "b.py", 2)).map(label)).toEqual(["M@1-1"]);
+  });
+
+  test("AC-4.4: a rename that also edits the file keeps older ghosts and adds its own", async () => {
+    const repo = await build(
+      fixture()
+        .commit("src/a.py", lines("a", "L", "b", "c", "d", "e", "f"))
+        .commit("src/a.py", lines("a", "b", "c", "d", "e", "f"))
+        .rename("src/a.py", "lib/b.py", { content: lines("a", "b", "c", "d", "e") }),
+    );
+    expect((await ghostsIn(repo, "lib/b.py", 2)).map(label)).toEqual(["L@0-2", "f@4-1"]);
+  });
   test.todo(
     "AC-4.5: a SHA-256 repository gives the same ghosts, attribution and short hashes as SHA-1",
   );
