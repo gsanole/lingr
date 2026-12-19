@@ -13,6 +13,12 @@ updates:
       # Node 22 LTS is the tooling runtime; keep its types on the same major.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # typescript-eslint 8 accepts TypeScript below 6.1 only; TypeScript 7 breaks npm ci.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # Mocha 12 is ESM-only and cannot load in the VS Code 1.95.0 extension host.
+      - dependency-name: "mocha"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

@@ -8,6 +8,7 @@
 //     .build();                   // returns { dir, cleanup }
 //
 // fixture({ objectFormat: "sha256" }) creates a SHA-256 repository (AC-4.5).
+// .rename(from, to, { content }) moves a file with git mv in its own commit (AC-4.4).
 
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -38,9 +39,15 @@ export const DEFAULT_AUTHOR = "Lingr Test";
 const FIRST_COMMIT_EPOCH_SECONDS = Date.UTC(2026, 0, 1) / 1000;
 const SECONDS_PER_COMMIT = 3600;
 
+export interface RenameOptions extends CommitOptions {
+  /** New content for the file, committed together with the rename. */
+  content?: string;
+}
+
 type Step =
   | { kind: "commit"; path: string; content: string; options: CommitOptions }
-  | { kind: "write"; path: string; content: string };
+  | { kind: "write"; path: string; content: string }
+  | { kind: "rename"; from: string; to: string; options: RenameOptions };
 
 export const emailFor = (name: string): string =>
   `${name.trim().toLowerCase().replace(/\s+/g, "-")}@example.com`;
@@ -62,6 +69,12 @@ export class FixtureBuilder {
   /** Writes `content` to `path` without committing it. */
   write(path: string, content: string): this {
     this.#steps.push({ kind: "write", path, content });
+    return this;
+  }
+
+  /** Moves `from` to `to` with git mv, writes `content` if given, and commits. */
+  rename(from: string, to: string, options: RenameOptions = {}): this {
+    this.#steps.push({ kind: "rename", from, to, options });
     return this;
   }
 
@@ -94,17 +107,8 @@ export class FixtureBuilder {
     await git(["config", "commit.gpgsign", "false"]);
 
     let commitIndex = 0;
-    for (const step of this.#steps) {
-      const target = resolve(dir, step.path);
-      const fromRoot = relative(dir, target);
-      if (fromRoot.startsWith("..") || isAbsolute(fromRoot)) {
-        throw new Error(`Path ${step.path} is outside the fixture repository`);
-      }
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, step.content);
-      if (step.kind === "write") continue;
-
-      const author = step.options.author ?? DEFAULT_AUTHOR;
+    const commit = async (options: CommitOptions, defaultMessage: string): Promise<void> => {
+      const author = options.author ?? DEFAULT_AUTHOR;
       const date = `${String(FIRST_COMMIT_EPOCH_SECONDS + commitIndex * SECONDS_PER_COMMIT)} +0000`;
       const identity = {
         GIT_AUTHOR_NAME: author,
@@ -114,12 +118,42 @@ export class FixtureBuilder {
         GIT_COMMITTER_EMAIL: emailFor(author),
         GIT_COMMITTER_DATE: date,
       };
-      await git(["add", "--", fromRoot]);
-      const message = step.options.message ?? `Update ${step.path}`;
+      const message = options.message ?? defaultMessage;
       await git(["commit", "--quiet", "--no-verify", "-m", message], identity);
       commitIndex += 1;
+    };
+
+    for (const step of this.#steps) {
+      if (step.kind === "rename") {
+        const from = inside(dir, step.from);
+        const to = inside(dir, step.to);
+        await mkdir(dirname(resolve(dir, to)), { recursive: true });
+        await git(["mv", "--", from, to]);
+        if (step.options.content !== undefined) {
+          await writeFile(resolve(dir, to), step.options.content);
+          await git(["add", "--", to]);
+        }
+        await commit(step.options, `Rename ${step.from} to ${step.to}`);
+        continue;
+      }
+      const fromRoot = inside(dir, step.path);
+      const target = resolve(dir, fromRoot);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, step.content);
+      if (step.kind === "write") continue;
+      await git(["add", "--", fromRoot]);
+      await commit(step.options, `Update ${step.path}`);
     }
   }
+}
+
+/** `path` relative to the repository root; throws if it points outside the repository. */
+function inside(dir: string, path: string): string {
+  const fromRoot = relative(dir, resolve(dir, path));
+  if (fromRoot.startsWith("..") || isAbsolute(fromRoot)) {
+    throw new Error(`Path ${path} is outside the fixture repository`);
+  }
+  return fromRoot;
 }
 
 /** Runs git in `dir`, isolated from the user's and the system's git configuration. */
