@@ -1,6 +1,7 @@
 // Combines commit and session ghosts placed in the same current text.
 import { normalizeLine, splitLines } from "../diff/diff";
 import type { Ghost } from "../model";
+import { sameAnchor } from "./trace";
 
 /**
  * AC-3.4: a session ghost that matches a commit ghost (same text after normalizeLine, same
@@ -27,15 +28,4 @@ export function combineGhosts(
   }
   const kept = [...commitGhosts, ...sessionGhosts.filter((s) => !hidden.has(s))];
   return kept.sort((a, b) => a.anchor - b.anchor || b.removedAt - a.removedAt);
-}
-
-/**
- * Two anchors are the same place for a line with this text when they are equal or only
- * lines with the same text lie between them: Myers may anchor a removal on any copy.
- */
-function sameAnchor(a: number, b: number, text: string, lines: readonly string[]): boolean {
-  for (let i = Math.min(a, b) + 1; i <= Math.max(a, b); i++) {
-    if (lines[i] !== text) return false;
-  }
-  return true;
 }

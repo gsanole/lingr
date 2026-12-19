@@ -54,8 +54,7 @@ export function traceGhosts(chain: readonly (readonly string[])[]): TracedGhost[
 /**
  * AC-3.3: a line added back with identical text (after normalizeLine) at a ghost's anchor
  * cancels that ghost; each added line cancels at most one ghost, the most recent removal.
- * Identical neighbouring lines make the anchor ambiguous, so a ghost and an added block also
- * share an anchor when only lines with the same text lie between them.
+ * The added line's anchor is its block's: the last surviving line before the block.
  */
 function cancelRestored(
   ghosts: TracedGhost[],
@@ -70,7 +69,7 @@ function cancelRestored(
       let best: TracedGhost | undefined;
       for (const g of ghosts) {
         if (cancelled.has(g) || normalizeLine(g.text) !== text) continue;
-        if (!sameAnchor(g.anchor, block, text, norm)) continue;
+        if (!sameAnchor(g.anchor, block.anchor, text, norm)) continue;
         if (best === undefined || g.removedBy > best.removedBy) best = g;
       }
       if (best !== undefined) cancelled.add(best);
@@ -79,18 +78,14 @@ function cancelRestored(
   return ghosts.filter((g) => !cancelled.has(g));
 }
 
-/** Whether only lines equal to `text` (outside the block itself) lie between the two anchors. */
-function sameAnchor(
-  anchor: number,
-  block: { anchor: number; start: number; count: number },
-  text: string,
-  norm: readonly string[],
-): boolean {
-  const from = Math.min(anchor, block.anchor) + 1;
-  const to = Math.max(anchor, block.anchor);
-  for (let i = from; i <= to; i++) {
-    const inBlock = i >= block.start && i < block.start + block.count;
-    if (!inBlock && norm[i] !== text) return false;
+/**
+ * Two anchors are the same place for a line with this text when they are equal or only lines
+ * with the same text (after normalizeLine) lie between them: with identical neighbouring
+ * lines, Myers may anchor a removal or a restore on any copy.
+ */
+export function sameAnchor(a: number, b: number, text: string, norm: readonly string[]): boolean {
+  for (let i = Math.min(a, b) + 1; i <= Math.max(a, b); i++) {
+    if (norm[i] !== text) return false;
   }
   return true;
 }
