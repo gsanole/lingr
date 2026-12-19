@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "types": ["node", "mocha"]
+  },
+  "include": ["test/integration/**/*.ts", "test/**/*.vscode.test.ts"]
+}

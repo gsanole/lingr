@@ -1,0 +1,13 @@
+dist/
+out/
+coverage/
+reports/
+.vscode-test/
+.stryker-tmp/
+.lingr/
+package-lock.json
+*.vsix
+
+# Exported from the requirements and build-spec docs; kept byte-identical to the export.
+docs/requirements.md
+docs/build-spec.md
