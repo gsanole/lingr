@@ -75,12 +75,15 @@ suite("FR-12 Snapshot store: workspace", () => {
     await store.write("a.py", "one\n", { time: Date.now(), source: "you" });
     await store.write("b.py", "two\n", { time: Date.now(), source: "external" });
 
+    const before = await snapshotCount(root);
+    assert.ok(before >= 2);
+
     await answeringWarnings(undefined, async (calls) => {
       await vscode.commands.executeCommand("lingr.clearSessionSnapshots");
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0]?.[1], { modal: true });
     });
-    assert.equal(await snapshotCount(root), 2, "cancelling keeps every snapshot");
+    assert.equal(await snapshotCount(root), before, "cancelling keeps every snapshot");
 
     await answeringWarnings("Delete", async () => {
       await vscode.commands.executeCommand("lingr.clearSessionSnapshots");
