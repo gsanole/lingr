@@ -40,15 +40,13 @@ export function traceGhosts(chain: readonly (readonly string[])[]): TracedGhost[
         added.push({ anchor: lastEqual, start: change.newStart, count: change.count });
       }
     }
-    ghosts = ghosts.map((g) => ({ ...g, anchor: g.anchor < 0 ? -1 : (mapOld[g.anchor] ?? -1) }));
+    ghosts = ghosts.map((g) => ({ ...g, anchor: mapOld[g.anchor] ?? -1 }));
     ghosts = cancelRestored(ghosts, added, newLines);
     ghosts.push(...removed);
   }
-  return ghosts.sort(
-    // AC-5.4: by anchor; at one anchor the newest removal first and the oldest last;
-    // lines removed together keep their file order.
-    (a, b) => a.anchor - b.anchor || b.removedBy - a.removedBy || a.line - b.line,
-  );
+  // AC-5.4: by anchor; at one anchor the newest removal first and the oldest last. The sort
+  // is stable, so lines removed together keep the file order they were added in.
+  return ghosts.sort((a, b) => a.anchor - b.anchor || b.removedBy - a.removedBy);
 }
 
 /**

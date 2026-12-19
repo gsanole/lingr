@@ -91,6 +91,8 @@ describe("FR-3 Session ghosts", () => {
       expect(ghostsOf("a L b c", "a b c", "a b L c")).toEqual(["L@0"]);
       // Restored with different text: the ghost stays.
       expect(ghostsOf("a L b", "a b", "a L2 b")).toEqual(["L@0"]);
+      // A different line added at the anchor, just above a real copy of the ghost's text.
+      expect(ghostsOf("P T X T", "P X T", "P T", "P y T")).toEqual(["X@0", "T@0"]);
     });
 
     test("AC-3.3: a restore cancels the most recent matching removal", () => {
