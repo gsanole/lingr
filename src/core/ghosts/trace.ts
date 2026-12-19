@@ -1,6 +1,6 @@
 // Ghost tracing (D-6): finds the lines each version removed and follows each ghost's
 // anchor forward through every later diff to the current version.
-import { diffLines } from "../diff/diff";
+import { diffLines, normalizeLine } from "../diff/diff";
 
 /** A ghost found in a chain of versions, placed in the last version's coordinates. */
 export interface TracedGhost {
@@ -24,6 +24,7 @@ export function traceGhosts(chain: readonly (readonly string[])[]): TracedGhost[
     // nearest surviving line above it (-1, the top, if there is none).
     const mapOld: number[] = [];
     const removed: TracedGhost[] = [];
+    const added: { anchor: number; start: number; count: number }[] = [];
     let lastEqual = -1;
     for (const change of diffLines(oldLines, newLines)) {
       if (change.kind === "equal") {
@@ -35,9 +36,12 @@ export function traceGhosts(chain: readonly (readonly string[])[]): TracedGhost[
           mapOld.push(lastEqual);
           removed.push({ text: oldLines[line] ?? "", anchor: lastEqual, removedBy: step, line });
         }
+      } else {
+        added.push({ anchor: lastEqual, start: change.newStart, count: change.count });
       }
     }
     ghosts = ghosts.map((g) => ({ ...g, anchor: g.anchor < 0 ? -1 : (mapOld[g.anchor] ?? -1) }));
+    ghosts = cancelRestored(ghosts, added, newLines);
     ghosts.push(...removed);
   }
   return ghosts.sort(
@@ -45,4 +49,48 @@ export function traceGhosts(chain: readonly (readonly string[])[]): TracedGhost[
     // lines removed together keep their file order.
     (a, b) => a.anchor - b.anchor || b.removedBy - a.removedBy || a.line - b.line,
   );
+}
+
+/**
+ * AC-3.3: a line added back with identical text (after normalizeLine) at a ghost's anchor
+ * cancels that ghost; each added line cancels at most one ghost, the most recent removal.
+ * Identical neighbouring lines make the anchor ambiguous, so a ghost and an added block also
+ * share an anchor when only lines with the same text lie between them.
+ */
+function cancelRestored(
+  ghosts: TracedGhost[],
+  added: readonly { anchor: number; start: number; count: number }[],
+  newLines: readonly string[],
+): TracedGhost[] {
+  const norm = newLines.map(normalizeLine);
+  const cancelled = new Set<TracedGhost>();
+  for (const block of added) {
+    for (let j = block.start; j < block.start + block.count; j++) {
+      const text = norm[j];
+      let best: TracedGhost | undefined;
+      for (const g of ghosts) {
+        if (cancelled.has(g) || normalizeLine(g.text) !== text) continue;
+        if (!sameAnchor(g.anchor, block, text, norm)) continue;
+        if (best === undefined || g.removedBy > best.removedBy) best = g;
+      }
+      if (best !== undefined) cancelled.add(best);
+    }
+  }
+  return ghosts.filter((g) => !cancelled.has(g));
+}
+
+/** Whether only lines equal to `text` (outside the block itself) lie between the two anchors. */
+function sameAnchor(
+  anchor: number,
+  block: { anchor: number; start: number; count: number },
+  text: string,
+  norm: readonly string[],
+): boolean {
+  const from = Math.min(anchor, block.anchor) + 1;
+  const to = Math.max(anchor, block.anchor);
+  for (let i = from; i <= to; i++) {
+    const inBlock = i >= block.start && i < block.start + block.count;
+    if (!inBlock && norm[i] !== text) return false;
+  }
+  return true;
 }

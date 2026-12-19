@@ -58,8 +58,42 @@ describe("FR-3 Session ghosts", () => {
     const ghosts = sessionGhosts(snapshots, "a\nc\n", { now: NOW, lookbackMinutes: 60 });
     expect(ghosts.map((g) => `${g.text}@${String(g.anchor)}`)).toEqual(["x@1"]);
   });
-  test.todo(
-    "AC-3.3: a line removed and restored with identical text at the same anchor shows no ghost",
-  );
+  describe("AC-3.3", () => {
+    /** Session ghosts as "text@anchor" for snapshots one minute apart; the last is current. */
+    const ghostsOf = (...versions: string[]) => {
+      const snapshots = versions.map((v, i) => snap(v, versions.length - i));
+      const current = snapshots[snapshots.length - 1]?.text ?? "";
+      return sessionGhosts(snapshots, current, { now: NOW, lookbackMinutes: 60 }).map(
+        (g) => `${g.text}@${String(g.anchor)}`,
+      );
+    };
+
+    test("AC-3.3: a line removed and restored with identical text at the same anchor shows no ghost", () => {
+      expect(ghostsOf("a L b", "a b", "a L b")).toEqual([]);
+      // Restored after other edits moved its anchor.
+      expect(ghostsOf("a L b", "a b", "n a b", "n a L b")).toEqual([]);
+      // Restored with only trailing whitespace changed (AC-13.5).
+      expect(ghostsOf("a L b", "a b", "a L\t b")).toEqual([]);
+    });
+
+    test("AC-3.3: a restore among identical neighbours cancels the ghost wherever the diff puts it", () => {
+      expect(ghostsOf("a L L b", "a L b", "a L L b")).toEqual([]);
+      expect(ghostsOf("a L L L b", "a L b", "a L L L b")).toEqual([]);
+      expect(ghostsOf("L L", "L", "L L")).toEqual([]);
+    });
+
+    test("AC-3.3: only the restored lines lose their ghosts", () => {
+      expect(ghostsOf("a x y b", "a b", "a y b")).toEqual(["x@0"]);
+      // Restored at a different anchor: the ghost stays where the line was removed.
+      expect(ghostsOf("a L b c", "a b c", "a b L c")).toEqual(["L@0"]);
+      // Restored with different text: the ghost stays.
+      expect(ghostsOf("a L b", "a b", "a L2 b")).toEqual(["L@0"]);
+    });
+
+    test("AC-3.3: a restore cancels the most recent matching removal", () => {
+      // L is removed twice at anchor a; restoring it once leaves the older ghost.
+      expect(ghostsOf("a L b", "a b", "a L L b", "a L b", "a b", "a L b")).toEqual(["L@0"]);
+    });
+  });
   test.todo("AC-3.4: a removal in both snapshots and a commit shows only the commit ghost");
 });
