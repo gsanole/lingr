@@ -2,7 +2,16 @@
 // and one index per source file in .lingr/index/<path hash>.jsonl, one line per snapshot.
 // Paths given to the store are workspace-relative and already checked by eligibility.ts.
 import { createHash, randomBytes } from "node:crypto";
-import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { gzip as gzipCallback } from "node:zlib";
@@ -11,6 +20,12 @@ import type { Source } from "../model";
 const gzip = promisify(gzipCallback);
 
 export const STORE_DIR = ".lingr";
+/** AC-12.3: snapshots older than 7 days are deleted. */
+export const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** AC-12.3: `.lingr/` is kept within 100 MB. */
+export const MAX_BYTES = 100_000_000;
+
+const OBJECT_NAME = /^[0-9a-f]{64}\.gz$/;
 
 /** One line of a file's index. */
 export interface IndexEntry {
@@ -24,6 +39,13 @@ export interface IndexEntry {
 export interface WriteOptions {
   time: number;
   source: Source;
+}
+
+export interface PruneOptions {
+  /** The current time, in milliseconds since the epoch. */
+  now: number;
+  maxAgeMs?: number;
+  maxBytes?: number;
 }
 
 const sha256 = (data: string | Uint8Array): string =>
@@ -44,6 +66,24 @@ function parseIndex(text: string): IndexEntry[] {
       return [];
     }
   });
+}
+
+const lineBytes = (entry: IndexEntry): number => Buffer.byteLength(JSON.stringify(entry)) + 1;
+
+const listDir = (dir: string): Promise<string[]> => readdir(dir).catch(() => []);
+
+const sizeOf = async (dir: string, name: string): Promise<number> =>
+  (await stat(join(dir, name))).size;
+
+/** Writes beside the target and renames, so a crash never leaves a truncated file. */
+async function replaceFile(target: string, data: string | Uint8Array): Promise<void> {
+  const temporary = `${target}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporary, data);
+    await rename(temporary, target);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 export class SnapshotStore {
@@ -75,6 +115,66 @@ export class SnapshotStore {
     });
   }
 
+  /**
+   * AC-12.3: deletes snapshots older than the age limit, then the oldest snapshots until
+   * `.lingr/` fits the size limit, then every object no remaining snapshot uses.
+   */
+  prune(options: PruneOptions): Promise<void> {
+    return this.#serial(async () => {
+      const { now, maxAgeMs = MAX_AGE_MS, maxBytes = MAX_BYTES } = options;
+      const indexDir = join(this.#dir, "index");
+      const objectDir = join(this.#dir, "objects");
+      const objectSizes = new Map<string, number>();
+      for (const name of await listDir(objectDir)) {
+        if (OBJECT_NAME.test(name))
+          objectSizes.set(name.slice(0, 64), await sizeOf(objectDir, name));
+        else await rm(join(objectDir, name), { force: true });
+      }
+      const files: { name: string; entries: IndexEntry[] }[] = [];
+      for (const name of await listDir(indexDir)) {
+        if (!name.endsWith(".jsonl")) await rm(join(indexDir, name), { force: true });
+        else
+          files.push({ name, entries: parseIndex(await readFile(join(indexDir, name), "utf8")) });
+      }
+
+      // Every snapshot young enough and with its object present, oldest first.
+      const kept = files
+        .flatMap((file) => file.entries)
+        .filter((entry) => entry.time >= now - maxAgeMs && objectSizes.has(entry.hash))
+        .sort((a, b) => a.time - b.time);
+      const uses = new Map<string, number>();
+      for (const entry of kept) uses.set(entry.hash, (uses.get(entry.hash) ?? 0) + 1);
+      let size = 0;
+      for (const hash of uses.keys()) size += objectSizes.get(hash) ?? 0;
+      for (const entry of kept) size += lineBytes(entry);
+      let dropped = 0;
+      for (const entry of kept) {
+        if (size <= maxBytes) break;
+        dropped++;
+        size -= lineBytes(entry);
+        const left = (uses.get(entry.hash) ?? 0) - 1;
+        uses.set(entry.hash, left);
+        if (left === 0) size -= objectSizes.get(entry.hash) ?? 0;
+      }
+      const keep = new Set(kept.slice(dropped));
+
+      for (const { name, entries } of files) {
+        const remaining = entries.filter((entry) => keep.has(entry));
+        const target = join(indexDir, name);
+        if (remaining.length === 0) await rm(target, { force: true });
+        else if (remaining.length !== entries.length) {
+          await replaceFile(
+            target,
+            remaining.map((entry) => `${JSON.stringify(entry)}\n`).join(""),
+          );
+        }
+      }
+      for (const hash of objectSizes.keys()) {
+        if ((uses.get(hash) ?? 0) === 0) await rm(join(objectDir, `${hash}.gz`), { force: true });
+      }
+    });
+  }
+
   #readIndex(path: string): Promise<string> {
     return readFile(this.#indexPath(path), "utf8").catch(() => "");
   }
@@ -88,14 +188,7 @@ export class SnapshotStore {
     const target = join(objects, `${hash}.gz`);
     if (await exists(target)) return;
     await mkdir(objects, { recursive: true });
-    // Write beside the target and rename, so a crash never leaves a truncated object.
-    const temporary = `${target}.${randomBytes(6).toString("hex")}.tmp`;
-    try {
-      await writeFile(temporary, await gzip(bytes));
-      await rename(temporary, target);
-    } finally {
-      await rm(temporary, { force: true });
-    }
+    await replaceFile(target, await gzip(bytes));
   }
 
   #serial<T>(operation: () => Promise<T>): Promise<T> {
