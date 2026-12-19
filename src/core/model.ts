@@ -10,3 +10,20 @@ export interface Change {
   /** Number of lines in this step. */
   count: number;
 }
+
+/** Where a session change came from (D-5): the editor's own edits, or a write to disk. */
+export type Source = "you" | "external";
+
+/** Who or what removed a ghost's line. */
+export type Attribution = { kind: "session"; source: Source };
+
+/** A removed line shown where it used to be. */
+export interface Ghost {
+  /** The removed line, as it was written. */
+  text: string;
+  /** Index of the current-file line the ghost appears after; -1 means the top of the file. */
+  anchor: number;
+  /** When the line was removed, in milliseconds since the epoch. */
+  removedAt: number;
+  attribution: Attribution;
+}
