@@ -118,4 +118,25 @@ describe("fixture", () => {
     await repo.cleanup();
     expect(existsSync(repo.dir)).toBe(false);
   });
+
+  test("T-2: renames a file in its own commit, optionally with new content", async () => {
+    const { dir } = await keep(
+      fixture()
+        .commit("old.py", v1)
+        .rename("old.py", "new.py", { author: "Dana", message: "Rename" })
+        .rename("new.py", "src/final.py", { content: `${v1}# moved\n` })
+        .build(),
+    );
+    expect(existsSync(join(dir, "old.py"))).toBe(false);
+    expect(existsSync(join(dir, "new.py"))).toBe(false);
+    expect(await readFile(join(dir, "src/final.py"), "utf8")).toBe(`${v1}# moved\n`);
+    const log = await git(dir, "log", "--format=%an|%s", "--name-status", "-M");
+    expect(log).toContain("Dana|Rename");
+    expect(log).toMatch(/R100\s+old\.py\s+new\.py/);
+    expect(log).toMatch(/R\d+\s+new\.py\s+src\/final\.py/);
+    // Renames are dated like commits: commit n is n hours after the first.
+    expect((await git(dir, "log", "-1", "--date=raw", "--format=%ad")).trim()).toBe(
+      "1767232800 +0000",
+    );
+  });
 });
