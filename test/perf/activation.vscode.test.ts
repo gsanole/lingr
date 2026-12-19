@@ -24,16 +24,26 @@ suite("P-7 Activation", () => {
     const bundle = join(extension.extensionPath, "dist", "extension.js");
     const load = createRequire(__filename);
     const samples: number[] = [];
-    for (let run = 0; run < RUNS; run += 1) {
-      Reflect.deleteProperty(load.cache, load.resolve(bundle));
-      const subscriptions: vscode.Disposable[] = [];
-      const context = { subscriptions } as unknown as vscode.ExtensionContext;
-      const start = performance.now();
-      const loaded = load(bundle) as ExtensionModule;
-      await loaded.activate(context);
-      samples.push(performance.now() - start);
-      for (const subscription of subscriptions) subscription.dispose();
-      await loaded.deactivate?.();
+    // The extension activated above holds Lingr's command IDs, so each reload registers its
+    // commands under IDs of its own: the same work, without "command already exists".
+    const registerCommand = vscode.commands.registerCommand;
+    let suffix = "";
+    vscode.commands.registerCommand = (id, ...rest) => registerCommand(`${id}${suffix}`, ...rest);
+    try {
+      for (let run = 0; run < RUNS; run += 1) {
+        suffix = `.p7-run-${String(run)}`;
+        Reflect.deleteProperty(load.cache, load.resolve(bundle));
+        const subscriptions: vscode.Disposable[] = [];
+        const context = { subscriptions } as unknown as vscode.ExtensionContext;
+        const start = performance.now();
+        const loaded = load(bundle) as ExtensionModule;
+        await loaded.activate(context);
+        samples.push(performance.now() - start);
+        for (const subscription of subscriptions) subscription.dispose();
+        await loaded.deactivate?.();
+      }
+    } finally {
+      vscode.commands.registerCommand = registerCommand;
     }
 
     const medianMs = await recordTiming("P-7", samples);

@@ -24,7 +24,15 @@
   "activationEvents": [
     "onStartupFinished"
   ],
-  "contributes": {},
+  "contributes": {
+    "commands": [
+      {
+        "command": "lingr.clearSessionSnapshots",
+        "title": "Clear Session Snapshots",
+        "category": "Lingr"
+      }
+    ]
+  },
   "scripts": {
     "build": "node esbuild.mjs",
     "build:test": "node esbuild.mjs --tests",
