@@ -175,6 +175,14 @@ export class SnapshotStore {
     });
   }
 
+  /** AC-12.4: deletes every snapshot. */
+  clear(): Promise<void> {
+    return this.#serial(async () => {
+      await rm(join(this.#dir, "index"), { recursive: true, force: true });
+      await rm(join(this.#dir, "objects"), { recursive: true, force: true });
+    });
+  }
+
   #readIndex(path: string): Promise<string> {
     return readFile(this.#indexPath(path), "utf8").catch(() => "");
   }

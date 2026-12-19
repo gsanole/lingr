@@ -215,6 +215,24 @@ describe("FR-12 Snapshot store", () => {
     expect(await timesOf("a.py")).toEqual([NOW]);
   });
 
+  test("AC-12.4: clearing deletes every snapshot", async () => {
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "one\n", { time: NOW, source: "you" });
+    await store.write("b/c.py", "two\n", { time: NOW, source: "external" });
+
+    await store.clear();
+
+    expect(await readdir(join(root, ".lingr"))).toEqual([]);
+    await store.write("a.py", "one\n", { time: NOW + 1, source: "you" });
+    expect(await timesOf("a.py")).toEqual([NOW + 1]);
+  });
+
+  test("AC-12.4: clearing a workspace with no snapshots does nothing", async () => {
+    await new SnapshotStore(root).clear();
+
+    expect(await readdir(root)).toEqual([]);
+  });
+
   test("AC-12.3: the limits are 7 days and 100 MB", () => {
     expect(MAX_AGE_MS).toBe(7 * DAY);
     expect(MAX_BYTES).toBe(100_000_000);
