@@ -22,8 +22,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
-      - name: Traceability (todos allowed)
-        run: npm run traceability
+      - name: Traceability (every ID implemented, no todos)
+        run: npm run traceability:release
       - name: Dependency scan (S-8)
         run: npm audit --audit-level=high
 
