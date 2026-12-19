@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   type Eligibility,
+  gitKnows,
   MAX_FILE_BYTES,
   readEligible,
   type Workspace,
@@ -63,6 +64,25 @@ describe("S-2 to S-5 What is snapshotted", () => {
       "ignored",
     );
     expect(reason(await readEligible(workspace, join(repo.dir, "debug.log")))).toBe("ignored");
+  });
+
+  test("AC-1.3: git knows tracked files and untracked files it does not ignore", async () => {
+    const repo = await build(
+      fixture()
+        .commit(".gitignore", "*.log\n")
+        .commit("tracked.py", "t\n")
+        .write("new file [1].py", "n\n")
+        .write("debug.log", "ignored\n"),
+    );
+    const git = gitRunner({ gitPath: "git", cwd: repo.dir });
+
+    expect(await gitKnows(git, "tracked.py")).toBe(true);
+    expect(await gitKnows(git, "new file [1].py")).toBe(true);
+    expect(await gitKnows(git, "debug.log")).toBe(false);
+    expect(await gitKnows(git, "missing.py")).toBe(false);
+    expect(await gitKnows(gitRunner({ gitPath: "no-such-git", cwd: repo.dir }), "tracked.py")).toBe(
+      false,
+    );
   });
 
   test("S-2: a tracked file stays eligible even when .gitignore matches it", async () => {
