@@ -27,11 +27,97 @@
   "contributes": {
     "commands": [
       {
+        "command": "lingr.toggle",
+        "title": "Toggle",
+        "category": "Lingr"
+      },
+      {
+        "command": "lingr.setLookback",
+        "title": "Set Look-back",
+        "category": "Lingr"
+      },
+      {
         "command": "lingr.clearSessionSnapshots",
         "title": "Clear Session Snapshots",
         "category": "Lingr"
+      },
+      {
+        "command": "lingr.showRemoved",
+        "title": "Show Removed Lines",
+        "category": "Lingr"
       }
-    ]
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "lingr.showRemoved",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Lingr",
+      "properties": {
+        "lingr.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show incoming lines, being-removed lines and ghosts, and take session snapshots. `Lingr: Toggle` and the status bar item flip it."
+        },
+        "lingr.sessionLookbackMinutes": {
+          "type": "integer",
+          "default": 60,
+          "minimum": 0,
+          "maximum": 1440,
+          "markdownDescription": "Show session ghosts: lines removed between saves in the last this many minutes. `0` hides session ghosts."
+        },
+        "lingr.commitLookback": {
+          "type": "integer",
+          "default": 2,
+          "minimum": 0,
+          "maximum": 10,
+          "markdownDescription": "Show commit ghosts: lines removed by the last this many commits that touched the file. `0` hides commit ghosts."
+        },
+        "lingr.theme": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "light",
+            "dark",
+            "time"
+          ],
+          "enumDescriptions": [
+            "Follow VS Code's color theme.",
+            "Always use the light palette.",
+            "Always use the dark palette.",
+            "Use the light palette between `lingr.dayStart` and `lingr.nightStart`, and the dark one otherwise."
+          ],
+          "markdownDescription": "Lingr's colors. High-contrast themes always use the editor's own colors."
+        },
+        "lingr.dayStart": {
+          "type": "string",
+          "default": "07:00",
+          "pattern": "^([01]?\\d|2[0-3]):[0-5]\\d$",
+          "patternErrorMessage": "Use a 24-hour time such as 07:00.",
+          "markdownDescription": "With `lingr.theme` set to `time`, when the light palette starts (local time, HH:MM)."
+        },
+        "lingr.nightStart": {
+          "type": "string",
+          "default": "19:00",
+          "pattern": "^([01]?\\d|2[0-3]):[0-5]\\d$",
+          "patternErrorMessage": "Use a 24-hour time such as 19:00.",
+          "markdownDescription": "With `lingr.theme` set to `time`, when the dark palette starts (local time, HH:MM)."
+        },
+        "lingr.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra glob patterns of files never snapshotted, on top of `.gitignore` and Lingr's secrets blocklist."
+        }
+      }
+    }
   },
   "scripts": {
     "build": "node esbuild.mjs",
