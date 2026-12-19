@@ -31,8 +31,9 @@ export async function fileGhosts(request: FileGhostRequest): Promise<Ghost[]> {
   const snapshots: Snapshot[] = (await store.history(path)).map(({ text, time, source }) => ({
     text,
     time,
-    // A baseline always starts the history, so it never removes a line or labels a ghost.
-    source: source === "baseline" ? "external" : source,
+    // Only a save is "you". A baseline always starts the history, so it never removes a line
+    // or labels a ghost; it reads as "external" like any other version Lingr did not save.
+    source: source === "you" ? "you" : "external",
   }));
   const session = sessionGhosts(snapshots, current, {
     now,

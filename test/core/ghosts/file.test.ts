@@ -54,6 +54,22 @@ describe("FR-3, FR-4 Ghosts of one file", () => {
     ]);
   });
 
+  test("AC-7.2: a session ghost keeps the source of the save that removed it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "a\nb\nc\nd\n", { time: NOW - 3 * MINUTE, source: "external" });
+    await store.write("a.py", "a\nc\nd\n", { time: NOW - 2 * MINUTE, source: "you" });
+    await store.write("a.py", "a\nd\n", { time: NOW - MINUTE, source: "external" });
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current: "a\nd\n" });
+
+    expect(ghosts.map(({ text, attribution }) => [text, attribution])).toEqual([
+      ["c", { kind: "session", source: "external" }],
+      ["b", { kind: "session", source: "you" }],
+    ]);
+  });
+
   test("AC-3.2: a session removal older than the look-back is not shown", async () => {
     const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
     cleanups.push(() => rm(root, { recursive: true, force: true }));
