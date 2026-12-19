@@ -8,6 +8,13 @@ const history = (...versions: string[]) => versions.map((v) => (v === "" ? [] : 
 const ghosts = (...versions: string[]) =>
   traceGhosts(history(...versions)).map((g) => `${g.text}@${String(g.anchor)}`);
 
+/** The anchor of the only ghost with this text. */
+const anchorOf = (text: string, ...versions: string[]) => {
+  const found = traceGhosts(history(...versions)).filter((g) => g.text === text);
+  expect(found).toHaveLength(1);
+  return found[0]?.anchor;
+};
+
 describe("FR-5 Ghost placement", () => {
   test("AC-5.1: a ghost follows its anchor line when later edits move it", () => {
     // x is removed after b; then two lines are inserted above b.
@@ -23,7 +30,18 @@ describe("FR-5 Ghost placement", () => {
     expect(ghosts("a b x", "a b")).toEqual(["x@1"]);
   });
 
-  test.todo("AC-5.2: a ghost whose anchor was removed attaches to the next surviving line above");
+  test("AC-5.2: a ghost whose anchor was removed attaches to the next surviving line above", () => {
+    // x is removed after b; then b itself is removed, so x moves up to a.
+    expect(anchorOf("x", "a b x c", "a b c", "a c")).toBe(0);
+    // b is removed together with the lines above it, down to a.
+    expect(anchorOf("x", "a p q b x", "a p q b", "a")).toBe(0);
+    // The anchor is removed one line at a time; x keeps moving up.
+    expect(anchorOf("x", "a b c x", "a b c", "a b", "a")).toBe(0);
+    // b is replaced; x moves to a, not to the line that replaced b.
+    expect(anchorOf("x", "a b x c", "a b c", "a B c")).toBe(0);
+    // After moving up, x still follows its new anchor when it moves.
+    expect(anchorOf("x", "a b x c", "a b c", "a c", "n a c")).toBe(1);
+  });
   test.todo("AC-5.3: a ghost with no surviving line above appears at the top of the file");
   test.todo("AC-5.4: ghosts sharing an anchor keep their original order, oldest removal last");
 });

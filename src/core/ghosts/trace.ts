@@ -20,22 +20,24 @@ export function traceGhosts(chain: readonly (readonly string[])[]): TracedGhost[
   for (let step = 1; step < chain.length; step++) {
     const oldLines = chain[step - 1] ?? [];
     const newLines = chain[step] ?? [];
-    const newIndexOf = new Map<number, number>();
+    // For each old line: its new index if it survives, otherwise the new index of the
+    // nearest surviving line above it (-1, the top, if there is none).
+    const mapOld: number[] = [];
     const removed: TracedGhost[] = [];
     let lastEqual = -1;
     for (const change of diffLines(oldLines, newLines)) {
       if (change.kind === "equal") {
-        for (let i = 0; i < change.count; i++)
-          newIndexOf.set(change.oldStart + i, change.newStart + i);
+        for (let i = 0; i < change.count; i++) mapOld.push(change.newStart + i);
         lastEqual = change.newStart + change.count - 1;
       } else if (change.kind === "removed") {
         for (let i = 0; i < change.count; i++) {
           const line = change.oldStart + i;
+          mapOld.push(lastEqual);
           removed.push({ text: oldLines[line] ?? "", anchor: lastEqual, removedBy: step, line });
         }
       }
     }
-    ghosts = ghosts.map((g) => ({ ...g, anchor: newIndexOf.get(g.anchor) ?? g.anchor }));
+    ghosts = ghosts.map((g) => ({ ...g, anchor: g.anchor < 0 ? -1 : (mapOld[g.anchor] ?? -1) }));
     ghosts.push(...removed);
   }
   return ghosts.sort((a, b) => a.anchor - b.anchor);
