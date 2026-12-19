@@ -27,6 +27,13 @@ export function watchWorkspace(
     watcher,
     watcher.onDidChange(changed),
     watcher.onDidCreate(changed),
+    // D-5: a save's disk write can reach the watcher before VS Code reports the save.
+    vscode.workspace.onWillSaveTextDocument(({ document }) => {
+      if (!enabled()) return;
+      void folders.for(document.uri)?.then((folder) => {
+        folder.recorder.saving(document.uri.fsPath);
+      }, report);
+    }),
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (!enabled()) return;
       const folder = folders.for(document.uri);

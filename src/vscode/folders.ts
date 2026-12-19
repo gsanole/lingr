@@ -93,6 +93,8 @@ export class Folder implements vscode.Disposable {
 }
 
 export interface FoldersOptions {
+  /** Whether Lingr is on: while off, nothing is recorded (AC-11.3). */
+  enabled: () => boolean;
   /** A disk change was snapshotted (absolute path). */
   recorded: (file: string) => void;
   /** Git's state changed in a folder: a commit, checkout or staging. */
@@ -142,7 +144,7 @@ export class Folders implements vscode.Disposable {
   }
 
   async #create(workspaceFolder: vscode.WorkspaceFolder): Promise<Folder> {
-    const { recorded, gitChanged, exclude, report } = this.#options;
+    const { enabled, recorded, gitChanged, exclude, report } = this.#options;
     const root = workspaceFolder.uri.fsPath;
     const git = gitRunner({ gitPath: () => resolveGitPath(gitExtensionPath()), cwd: root });
     const inRepository = await insideGitRepository(root);
@@ -167,6 +169,7 @@ export class Folders implements vscode.Disposable {
           workspace,
           baseline: (path) => (inRepository ? self.headText(path) : Promise.resolve(undefined)),
           unsaved: unsavedText,
+          active: enabled,
           recorded,
           report,
         }),

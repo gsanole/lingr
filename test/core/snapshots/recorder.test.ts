@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Workspace } from "../../../src/core/eligibility";
 import { gitRunner } from "../../../src/core/git/runner";
-import { BATCH_MS, Recorder, type RecorderOptions } from "../../../src/core/snapshots/recorder";
+import {
+  BATCH_MS,
+  Recorder,
+  type RecorderOptions,
+  SAVE_WAIT_MS,
+} from "../../../src/core/snapshots/recorder";
 import { SnapshotStore } from "../../../src/core/snapshots/store";
 import { fixture, type FixtureRepo } from "../../helpers/fixture";
 
@@ -164,6 +169,63 @@ describe("D-5 Recording saves and disk changes", () => {
     await r.saved(file("a.py"));
 
     expect(errors).toHaveLength(1);
+  });
+
+  test("AC-7.2: a disk change seen before its save event arrives waits for the save and is not External", async () => {
+    const { recorder: r, scheduler } = recorder();
+    r.saving(file("a.py"));
+    await writeFile(file("a.py"), "mine\n");
+
+    // The watcher's batch fires before VS Code reports the save.
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+    expect(scheduler.pending.size).toBe(1);
+
+    await r.saved(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "mine\n", source: "you" }]);
+  });
+
+  test("AC-7.3: a save that never completes holds back disk changes for at most 5 s", async () => {
+    const { recorder: r, scheduler } = recorder();
+    r.saving("a.py");
+    await writeFile(file("a.py"), "agent\n");
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+
+    clock += SAVE_WAIT_MS + 1;
+    scheduler.fire();
+    await r.idle();
+
+    expect(SAVE_WAIT_MS).toBe(5_000);
+    expect(await sources("a.py")).toEqual([{ text: "agent\n", source: "external" }]);
+  });
+
+  test("AC-11.3: while Lingr is off nothing is recorded, not even a batch already waiting", async () => {
+    let active = true;
+    const { recorder: r, scheduler } = recorder({ active: () => active });
+    await writeFile(file("a.py"), "before\n");
+    r.changed(file("a.py"));
+
+    active = false;
+    scheduler.fire();
+    await r.idle();
+    r.saving(file("a.py"));
+    await r.saved(file("a.py"));
+    r.changed(file("a.py"));
+
+    expect(scheduler.pending.size).toBe(0);
+    expect(await sources("a.py")).toEqual([]);
+
+    active = true;
+    await r.saved(file("a.py"));
+    expect(await sources("a.py")).toEqual([{ text: "before\n", source: "you" }]);
   });
 
   test("AC-7.2: the disk change caused by an editor save matches its hash and is not External", async () => {

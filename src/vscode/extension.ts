@@ -47,6 +47,7 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
   warnClamped(loadSettings().clamped);
 
   const folders = new Folders({
+    enabled: () => settings.enabled,
     recorded: (file) => {
       void surface.refreshVisible("disk", (document) => document.uri.fsPath === file);
     },

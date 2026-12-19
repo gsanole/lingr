@@ -1,7 +1,9 @@
 // D-5: who changed a file. An editor save is snapshotted as "you" and remembers the hash of
 // what it wrote. A disk change is batched per file until the file is quiet for 300 ms, then
 // snapshotted as "external", unless it is the write of the editor's last save (same hash).
-// A file seen for the first time starts from its git HEAD version.
+// A disk change seen while a save is being written waits for that save to be recorded, so
+// the hash is known before the disk is read. A file seen for the first time starts from its
+// git HEAD version.
 import { createHash } from "node:crypto";
 import { relative, resolve, sep } from "node:path";
 import { contentProblem, readEligible, type Workspace } from "../eligibility";
@@ -10,6 +12,9 @@ import { STORE_DIR, type SnapshotStore } from "./store";
 
 /** External writes to one file are batched until it is quiet this long (D-5). */
 export const BATCH_MS = 300;
+
+/** How long a save that VS Code started may hold back disk changes to its file. */
+export const SAVE_WAIT_MS = 5_000;
 
 export interface RecorderOptions {
   store: Pick<SnapshotStore, "write">;
@@ -21,6 +26,8 @@ export interface RecorderOptions {
   schedule?: (action: () => void, ms: number) => () => void;
   /** The editor's text for a file with unsaved edits; undefined when it has none (AC-7.4). */
   unsaved?: (file: string) => string | undefined;
+  /** Whether Lingr is on; while off, nothing is recorded (AC-11.3). Default: always on. */
+  active?: () => boolean;
   /** Told each time a disk change was snapshotted, with the file's absolute path. */
   recorded?: (file: string) => void;
   /** Receives errors, which never stop later events from being recorded. */
@@ -43,6 +50,8 @@ export class Recorder {
   readonly #options: RecorderOptions;
   /** Hash of each file's last editor save whose disk write has not been seen yet. */
   readonly #saved = new Map<string, string>();
+  /** When each save being written stops holding back disk changes, by absolute path. */
+  readonly #saving = new Map<string, number>();
   /** Pending batch of each file, by absolute path. */
   readonly #batches = new Map<string, () => void>();
   /** Work runs one step at a time, in the order events arrived. */
@@ -52,12 +61,20 @@ export class Recorder {
     this.#options = options;
   }
 
+  /** The editor is about to write `file`: its disk change waits for `saved` (D-5). */
+  saving(file: string): void {
+    if (!this.#active()) return;
+    this.#saving.set(this.#absolute(file), this.#now() + SAVE_WAIT_MS);
+  }
+
   /**
    * The editor saved `file` (absolute or workspace-relative). Resolves once the save is
    * recorded, or found not eligible; errors go to `report`.
    */
   saved(file: string): Promise<void> {
     return this.#enqueue(async () => {
+      this.#saving.delete(this.#absolute(file));
+      if (!this.#active()) return;
       const eligible = await readEligible(this.#options.workspace, file);
       if (!eligible.ok) return;
       this.#saved.set(eligible.path, sha256(eligible.content));
@@ -67,7 +84,8 @@ export class Recorder {
 
   /** `file` changed on disk. Recorded once it has been quiet for 300 ms. */
   changed(file: string): void {
-    const absolute = resolve(this.#options.workspace.root, file);
+    if (!this.#active()) return;
+    const absolute = this.#absolute(file);
     const first = relative(resolve(this.#options.workspace.root), absolute).split(sep)[0] ?? "";
     if (UNWATCHED.has(first.toLowerCase())) return;
     this.#batches.get(absolute)?.();
@@ -85,6 +103,14 @@ export class Recorder {
   }
 
   async #external(file: string): Promise<void> {
+    if (!this.#active()) return;
+    const saving = this.#saving.get(file);
+    if (saving !== undefined && saving > this.#now()) {
+      // The editor's save of this file is not recorded yet: look again once it may be.
+      this.changed(file);
+      return;
+    }
+    this.#saving.delete(file);
     const eligible = await readEligible(this.#options.workspace, file);
     if (!eligible.ok) return;
     const hash = sha256(eligible.content);
@@ -100,8 +126,20 @@ export class Recorder {
     this.#options.recorded?.(file);
   }
 
+  #active(): boolean {
+    return this.#options.active?.() ?? true;
+  }
+
+  #now(): number {
+    return (this.#options.now ?? Date.now)();
+  }
+
+  #absolute(file: string): string {
+    return resolve(this.#options.workspace.root, file);
+  }
+
   #write(path: string, content: Uint8Array, source: Source): Promise<void> {
-    const time = (this.#options.now ?? Date.now)();
+    const time = this.#now();
     return this.#options.store.write(path, content, {
       time,
       source,
