@@ -13,6 +13,7 @@ import {
   sleep,
   until,
   untilSnapshot,
+  untilWatcherLive,
 } from "./workspace";
 
 /** Writes each text in turn to the file, `gapMs` apart, as an agent streaming edits does. */
@@ -24,7 +25,10 @@ async function burst(path: string, texts: readonly string[], gapMs: number): Pro
 }
 
 suite("T-7 Agent replay", () => {
-  suiteSetup(activateLingr);
+  suiteSetup(async () => {
+    await activateLingr();
+    await untilWatcherLive();
+  });
   teardown(closeAll);
 
   test("T-7: a burst of writes to a file never opened is one External snapshot, after 300 ms of quiet", async () => {

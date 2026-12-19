@@ -1,6 +1,7 @@
 // The workspace the integration tests run in: a git repository where each file below is
 // committed once (so HEAD holds it), plus helpers to edit files and read Lingr's snapshots.
 import * as assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as vscode from "vscode";
 import { SnapshotStore, type StoredSnapshot } from "../../src/core/snapshots/store";
@@ -38,10 +39,34 @@ export function history(path: string): Promise<StoredSnapshot[]> {
 
 /** Waits until the last snapshot of `path` has this text and source. */
 export async function untilSnapshot(path: string, text: string, source: string): Promise<void> {
+  try {
+    await until(async () => {
+      const last = (await history(path)).at(-1);
+      return last?.text === text && last.source === source;
+    });
+  } catch {
+    const seen = (await history(path)).map((snapshot) => [snapshot.source, snapshot.text]);
+    throw new Error(
+      `no ${source} snapshot of ${path} with ${JSON.stringify(text)}; history: ${JSON.stringify(seen)}`,
+    );
+  }
+}
+
+let watcherChecks = 0;
+
+/**
+ * Waits until VS Code's file watcher delivers events to Lingr: the first moments after start,
+ * before the watcher runs, are not what the agent replay tests measure.
+ */
+export async function untilWatcherLive(): Promise<void> {
+  watcherChecks += 1;
+  const path = `watcher/live-${String(watcherChecks)}.txt`;
+  await mkdir(inWorkspace("watcher"), { recursive: true });
   await until(async () => {
-    const last = (await history(path)).at(-1);
-    return last?.text === text && last.source === source;
-  });
+    await writeFile(inWorkspace(path), `live ${String(Date.now())}\n`);
+    await sleep(1_000);
+    return (await history(path)).some((snapshot) => snapshot.source === "external");
+  }, 30_000);
 }
 
 export async function open(path: string): Promise<vscode.TextEditor> {
