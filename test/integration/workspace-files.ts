@@ -23,6 +23,16 @@ export const WORKSPACE_FILES: Record<string, string> = {
   "settings/commit.py": "m1\nm2\nm3\n",
   "palette/colors.py": "c1\nc2\n",
   "toggle/toggle.py": "t1\nt2\n",
+  "view/open.py": "o1\no2\n",
+  "view/shown.py": "one\ntwo\nthree\nfour\n",
+  "view/long.py": Array.from({ length: 300 }, (_, i) => `row_${String(i)} = ${String(i)}\n`).join(
+    "",
+  ),
+  "view/header.py": "h1\nh2\nh3\n",
+  "view/click.py": "c1\nc2\nc3\n",
+  "view/readonly.py": "r1\nr2\n",
+  "view/removing.py": "x\ny\nz\n",
+  "view/lookback.py": "l1\nl2\nl3\n",
   "perf/large.py": Array.from(
     { length: 5_000 },
     (_, i) => `line_${String(i)} = ${String(i)}\n`,

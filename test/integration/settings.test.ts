@@ -1,6 +1,7 @@
 import * as assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import * as vscode from "vscode";
+import { headerText } from "../../src/core/view/document";
 import type { LingrApi } from "../../src/vscode/extension";
 import {
   activateLingr,
@@ -9,6 +10,7 @@ import {
   EXTENSION_ID,
   inWorkspace,
   open,
+  openView,
   resetSettings,
   setSetting,
   setTextAndSave,
@@ -16,6 +18,7 @@ import {
   until,
   untilLenses,
   untilSnapshot,
+  untilViewText,
 } from "./workspace";
 
 interface Schema {
@@ -104,8 +107,28 @@ suite("FR-6 Look-back settings", () => {
     ]);
   });
 
-  // The Lingr view arrives in M6 (FR-9).
-  test("AC-6.3: changing either look-back updates the Lingr view without a reload");
+  test("AC-6.3: changing either look-back updates the Lingr view without a reload", async () => {
+    await setSetting("lingr", "sessionLookbackMinutes", 0);
+    await writeFile(inWorkspace("view/lookback.py"), "l1\nl3\n");
+    await commit(["view/lookback.py"], "Drop l2");
+    const { view } = await openView("view/lookback.py");
+    const body = (lines: string[]): string => lines.slice(1).join("\n");
+    await untilViewText(view, (lines) => body(lines) === "l1\nl2\nl3");
+
+    await setSetting("lingr", "commitLookback", 0);
+    await untilViewText(
+      view,
+      (lines) =>
+        body(lines) === "l1\nl3" &&
+        lines[0] === headerText({ sessionLookbackMinutes: 0, commitLookback: 0 }),
+    );
+
+    await setSetting("lingr", "sessionLookbackMinutes", 15);
+    await untilViewText(
+      view,
+      (lines) => lines[0] === headerText({ sessionLookbackMinutes: 15, commitLookback: 0 }),
+    );
+  });
 
   test("AC-6.4: Lingr: Set Look-back opens a quick pick for both values", async () => {
     const commands = await vscode.commands.getCommands(true);

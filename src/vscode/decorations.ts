@@ -10,6 +10,8 @@ const TINT = "14";
 export const HIGH_CONTRAST = {
   incoming: "editorGutter.addedBackground",
   overview: "editorOverviewRuler.addedForeground",
+  /** Ghost and being-removed text in the Lingr view: italics and strikethrough tell them apart. */
+  text: "editor.foreground",
 } as const;
 
 /** What the incoming decoration looks like: hex colors, or theme color IDs in high contrast. */
@@ -27,7 +29,7 @@ export function incomingStyle(palette: PaletteName): IncomingStyle {
   return { palette, bar: color, tint: `${color}${TINT}` };
 }
 
-function decorationType(style: IncomingStyle): vscode.TextEditorDecorationType {
+export function decorationType(style: IncomingStyle): vscode.TextEditorDecorationType {
   if (style.tint === undefined) {
     return vscode.window.createTextEditorDecorationType({
       isWholeLine: true,

@@ -5,7 +5,14 @@ import { join, resolve } from "node:path";
 
 export async function run(): Promise<void> {
   const { default: Mocha } = await import("mocha");
-  const mocha = new Mocha({ ui: "tdd", color: true, timeout: 60_000 });
+  // LINGR_TEST_GREP runs only the tests whose names match, for local debugging.
+  const grep = process.env.LINGR_TEST_GREP;
+  const mocha = new Mocha({
+    ui: "tdd",
+    color: true,
+    timeout: 60_000,
+    ...(grep === undefined ? {} : { grep }),
+  });
   const testRoot = resolve(__dirname, "..");
   const files = (await readdir(testRoot, { recursive: true }))
     .filter((file) => file.endsWith(".test.js"))

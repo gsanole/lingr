@@ -27,6 +27,11 @@
   "contributes": {
     "commands": [
       {
+        "command": "lingr.openView",
+        "title": "Open Lingr View",
+        "category": "Lingr"
+      },
+      {
         "command": "lingr.toggle",
         "title": "Toggle",
         "category": "Lingr"
