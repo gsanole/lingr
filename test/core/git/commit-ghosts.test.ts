@@ -66,10 +66,30 @@ describe("FR-4 Commit ghosts", () => {
     expect((await ghostsIn(repo, "a.txt", 2)).map(label)).toEqual(["L@1-1"]);
   });
 
-  test.todo(
-    "AC-4.2: a line removed 3 commits back is hidden at look-back 2 and shown as -3 at look-back 3",
-  );
-  test.todo("AC-4.3: a look-back of 0 shows no commit ghosts");
+  test("AC-4.2: a line removed 3 commits back is hidden at look-back 2 and shown as -3 at look-back 3", async () => {
+    const repo = await build(
+      fixture()
+        .commit("a.txt", lines("a", "L", "b", "M", "c", "N"))
+        .commit("a.txt", lines("a", "b", "M", "c", "N"))
+        .commit("other.txt", "x\n")
+        .commit("a.txt", lines("a", "b", "c", "N"))
+        .commit("a.txt", lines("a", "b", "c")),
+    );
+    expect((await ghostsIn(repo, "a.txt", 2)).map(label)).toEqual(["M@1-2", "N@2-1"]);
+    expect((await ghostsIn(repo, "a.txt", 3)).map(label)).toEqual(["L@0-3", "M@1-2", "N@2-1"]);
+    // More look-back than history: the first commit only created the file.
+    expect((await ghostsIn(repo, "a.txt", 10)).map(label)).toEqual(["L@0-3", "M@1-2", "N@2-1"]);
+  });
+
+  test("AC-4.3: a look-back of 0 shows no commit ghosts", async () => {
+    const repo = await build(
+      fixture()
+        .commit("a.txt", lines("a", "L", "b"))
+        .commit("a.txt", lines("a", "b")),
+    );
+    expect(await ghostsIn(repo, "a.txt", 0)).toEqual([]);
+    expect((await ghostsIn(repo, "a.txt", 1)).map(label)).toEqual(["L@0-1"]);
+  });
   test.todo("AC-4.4: ghosts from before a rename within the look-back are still shown");
   test.todo(
     "AC-4.5: a SHA-256 repository gives the same ghosts, attribution and short hashes as SHA-1",
