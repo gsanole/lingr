@@ -1,0 +1,111 @@
+// D-5: who changed a file. An editor save is snapshotted as "you" and remembers the hash of
+// what it wrote. A disk change is batched per file until the file is quiet for 300 ms, then
+// snapshotted as "external", unless it is the write of the editor's last save (same hash).
+// A file seen for the first time starts from its git HEAD version.
+import { createHash } from "node:crypto";
+import { relative, resolve, sep } from "node:path";
+import { contentProblem, readEligible, type Workspace } from "../eligibility";
+import type { Source } from "../model";
+import { STORE_DIR, type SnapshotStore } from "./store";
+
+/** External writes to one file are batched until it is quiet this long (D-5). */
+export const BATCH_MS = 300;
+
+export interface RecorderOptions {
+  store: Pick<SnapshotStore, "write">;
+  workspace: Workspace;
+  /** The file's git HEAD version, if it has one (D-5). */
+  baseline: (path: string) => Promise<string | undefined>;
+  now?: () => number;
+  /** Runs `action` after `ms` milliseconds; returns a function that cancels it. */
+  schedule?: (action: () => void, ms: number) => () => void;
+  /** The editor's text for a file with unsaved edits; undefined when it has none (AC-7.4). */
+  unsaved?: (file: string) => string | undefined;
+  /** Receives errors, which never stop later events from being recorded. */
+  report?: (error: unknown) => void;
+}
+
+const sha256 = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
+
+const realTimer = (action: () => void, ms: number): (() => void) => {
+  const timer = setTimeout(action, ms);
+  return () => {
+    clearTimeout(timer);
+  };
+};
+
+/** Folders whose changes are never recorded: Lingr's own store and git's. */
+const UNWATCHED = new Set([STORE_DIR, ".git"]);
+
+export class Recorder {
+  readonly #options: RecorderOptions;
+  /** Hash of each file's last editor save whose disk write has not been seen yet. */
+  readonly #saved = new Map<string, string>();
+  /** Pending batch of each file, by absolute path. */
+  readonly #batches = new Map<string, () => void>();
+  /** Work runs one step at a time, in the order events arrived. */
+  #queue: Promise<void> = Promise.resolve();
+
+  constructor(options: RecorderOptions) {
+    this.#options = options;
+  }
+
+  /** The editor saved `file` (absolute or workspace-relative). */
+  saved(file: string): void {
+    this.#enqueue(async () => {
+      const eligible = await readEligible(this.#options.workspace, file);
+      if (!eligible.ok) return;
+      this.#saved.set(eligible.path, sha256(eligible.content));
+      await this.#write(eligible.path, eligible.content, "you");
+    });
+  }
+
+  /** `file` changed on disk. Recorded once it has been quiet for 300 ms. */
+  changed(file: string): void {
+    const absolute = resolve(this.#options.workspace.root, file);
+    const first = relative(resolve(this.#options.workspace.root), absolute).split(sep)[0] ?? "";
+    if (UNWATCHED.has(first.toLowerCase())) return;
+    this.#batches.get(absolute)?.();
+    const schedule = this.#options.schedule ?? realTimer;
+    const cancel = schedule(() => {
+      this.#batches.delete(absolute);
+      this.#enqueue(() => this.#external(absolute));
+    }, BATCH_MS);
+    this.#batches.set(absolute, cancel);
+  }
+
+  /** Resolves once every event received so far, apart from pending batches, is recorded. */
+  idle(): Promise<void> {
+    return this.#queue;
+  }
+
+  async #external(file: string): Promise<void> {
+    const eligible = await readEligible(this.#options.workspace, file);
+    if (!eligible.ok) return;
+    const hash = sha256(eligible.content);
+    const saved = this.#saved.get(eligible.path);
+    this.#saved.delete(eligible.path);
+    if (saved === hash) return;
+    const unsaved = this.#options.unsaved?.(file);
+    if (unsaved !== undefined) {
+      const bytes = Buffer.from(unsaved, "utf8");
+      if (contentProblem(bytes) === undefined) await this.#write(eligible.path, bytes, "you");
+    }
+    await this.#write(eligible.path, eligible.content, "external");
+  }
+
+  #write(path: string, content: Uint8Array, source: Source): Promise<void> {
+    const time = (this.#options.now ?? Date.now)();
+    return this.#options.store.write(path, content, {
+      time,
+      source,
+      baseline: () => this.#options.baseline(path),
+    });
+  }
+
+  #enqueue(step: () => Promise<void>): void {
+    this.#queue = this.#queue.then(step).catch((error: unknown) => {
+      (this.#options.report ?? console.error)(error);
+    });
+  }
+}
