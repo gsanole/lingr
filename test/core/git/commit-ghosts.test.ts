@@ -1,8 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   CommitReader,
+  headVersion,
+  insideGitRepository,
   readCommitGhosts,
   readHead,
   type CommitChange,
@@ -174,6 +177,41 @@ describe("FR-4 Commit ghosts", () => {
           (await git(["rev-parse", "--short", commit?.hash ?? ""])).trim(),
         );
       }
+    }
+  });
+});
+
+describe("D-5 HEAD baseline", () => {
+  test("AC-3.1: a file's HEAD version is its first snapshot's baseline", async () => {
+    const repo = await build(
+      fixture()
+        .commit("src/a.py", "old\n")
+        .commit("src/a.py", "head\n")
+        .write("src/a.py", "working\n")
+        .write("new.py", "untracked\n"),
+    );
+    const git = gitRunner({ gitPath: "git", cwd: repo.dir });
+
+    expect(await headVersion(git, "src/a.py")).toBe("head\n");
+    expect(await headVersion(git, "new.py")).toBeUndefined();
+    expect(await headVersion(git, "../outside.py")).toBeUndefined();
+  });
+
+  test("AC-3.1: a repository with no commit has no HEAD version", async () => {
+    const repo = await build(fixture().write("a.py", "a\n"));
+
+    expect(await headVersion(gitRunner({ gitPath: "git", cwd: repo.dir }), "a.py")).toBeUndefined();
+  });
+
+  test("S-2: a folder inside a git repository uses git's rules; one outside has none", async () => {
+    const repo = await build(fixture().commit("sub/deep/a.py", "a\n"));
+    const outside = await realpath(await mkdtemp(join(tmpdir(), "lingr-nogit-")));
+    try {
+      expect(await insideGitRepository(repo.dir)).toBe(true);
+      expect(await insideGitRepository(join(repo.dir, "sub", "deep"))).toBe(true);
+      expect(await insideGitRepository(outside)).toBe(false);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
     }
   });
 });

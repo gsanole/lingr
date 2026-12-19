@@ -1,4 +1,6 @@
 // Commit reader (FR-4): the last N commits that touched a file, each read once and cached.
+import { stat } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { normalizeLine } from "../diff/diff";
 import { commitGhosts, type CommitVersion } from "../ghosts/commits";
 import type { CommitInfo, Ghost } from "../model";
@@ -195,4 +197,31 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
   return (
     a.length === b.length && a.every((line, i) => normalizeLine(line) === normalizeLine(b[i] ?? ""))
   );
+}
+
+/** D-5: the file's text at HEAD; undefined when HEAD lacks it or there is no commit yet. */
+export async function headVersion(git: Git, path: string): Promise<string | undefined> {
+  try {
+    return await git(["show", "--no-textconv", `HEAD:./${path}`]);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether `dir` is inside a git working tree: a `.git` in it or in a folder above it. Such a
+ * folder follows git's rules (S-2), and stores nothing when git fails.
+ */
+export async function insideGitRepository(dir: string): Promise<boolean> {
+  for (let current = resolve(dir); ; current = dirname(current)) {
+    if (
+      await stat(join(current, ".git")).then(
+        () => true,
+        () => false,
+      )
+    ) {
+      return true;
+    }
+    if (dirname(current) === current) return false;
+  }
 }
