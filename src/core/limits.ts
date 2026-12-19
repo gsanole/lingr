@@ -14,19 +14,20 @@ const CR = 13;
 
 /** The number of lines `splitLines` gives, without splitting: `\r\n`, `\r` and `\n` end lines. */
 export function lineCount(content: string | Uint8Array): number {
-  const at =
-    typeof content === "string" ? (i: number) => content.charCodeAt(i) : (i: number) => content[i];
   const length = content.length;
   if (length === 0) return 0;
+  const text = typeof content === "string";
+  const at = text ? (i: number) => content.charCodeAt(i) : (i: number) => content[i];
+  const find = (code: number, from: number): number =>
+    text ? content.indexOf(String.fromCharCode(code), from) : content.indexOf(code, from);
   let breaks = 0;
-  for (let i = 0; i < length; i += 1) {
-    const code = at(i);
-    if (code === LF) breaks += 1;
-    else if (code === CR && at(i + 1) !== LF) breaks += 1;
+  // Every \n ends a line, found with indexOf (fast); then each \r not followed by \n.
+  for (let i = find(LF, 0); i !== -1; i = find(LF, i + 1)) breaks += 1;
+  for (let i = find(CR, 0); i !== -1; i = find(CR, i + 1)) {
+    if (at(i + 1) !== LF) breaks += 1;
   }
   const last = at(length - 1);
-  const endsWithBreak = last === LF || last === CR;
-  return endsWithBreak ? breaks : breaks + 1;
+  return last === LF || last === CR ? breaks : breaks + 1;
 }
 
 /** Why Lingr skips a file with this text, or undefined when it does not. */

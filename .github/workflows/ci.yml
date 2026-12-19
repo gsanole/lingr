@@ -44,6 +44,9 @@ jobs:
       LINGR_PERF_LOG: ${{ github.workspace }}/reports/perf/timings.jsonl
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Q-5 reads every commit to check that each fix came with its test.
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc

@@ -210,7 +210,7 @@ export function formatReport(report: Report): string {
   return lines.join("\n");
 }
 
-function findTestFiles(root: string): SourceFile[] {
+export function findTestFiles(root: string): SourceFile[] {
   return readdirSync(join(root, "test"), { recursive: true, encoding: "utf8" })
     .map((relativePath) => relativePath.split("\\").join("/"))
     .filter((relativePath) => relativePath.endsWith(".test.ts"))

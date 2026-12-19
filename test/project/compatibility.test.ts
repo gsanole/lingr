@@ -1,10 +1,83 @@
-import { describe, test } from "vitest";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+
+interface Manifest {
+  engines: { vscode: string };
+  activationEvents?: string[];
+  enabledApiProposals?: string[];
+  extensionDependencies?: string[];
+  extensionPack?: string[];
+  license?: string;
+  repository?: { url?: string };
+  devDependencies: Record<string, string>;
+  contributes: Record<string, unknown>;
+}
+
+const manifest = async (): Promise<Manifest> =>
+  JSON.parse(await readFile("package.json", "utf8")) as Manifest;
+
+async function sources(): Promise<{ path: string; text: string }[]> {
+  const files = (await readdir("src", { recursive: true })).filter((f) => f.endsWith(".ts"));
+  return Promise.all(
+    files.map(async (f) => ({
+      path: f.split("\\").join("/"),
+      text: await readFile(join("src", f), "utf8"),
+    })),
+  );
+}
 
 describe("NFR-C Compatibility", () => {
-  test.todo("C-1: uses only the stable, public VS Code API, no proposed APIs");
-  test.todo("C-2: each release publishes the same build to the Marketplace and Open VSX");
-  test.todo("C-3: CI tests Windows, macOS and Linux");
-  test.todo("C-4: installs and runs from Open VSX in VS Code forks");
-  test.todo("C-5: git features need git 2.20 or newer on the PATH; Lingr works without git");
-  test.todo("C-6: works for any text file, with no language-specific logic");
+  test("C-1: uses only the stable, public VS Code API, no proposed APIs", async () => {
+    const pkg = await manifest();
+    expect(pkg.enabledApiProposals).toBeUndefined();
+    // The API types are those of the oldest supported engine, so newer API fails type checks.
+    expect(pkg.engines.vscode).toBe(`^${pkg.devDependencies["@types/vscode"] ?? ""}`);
+    for (const { text } of await sources())
+      expect(text).not.toMatch(/vscode\.proposed|enableProposedApi/);
+  });
+
+  test("C-2: each release publishes the same build to the Marketplace and Open VSX", async () => {
+    const release = await readFile(".github/workflows/release.yml", "utf8");
+    // The release runs the full CI first, packages once, and publishes that one file twice.
+    expect(release).toMatch(/needs: ci/);
+    expect(release.match(/vsce package/g)).toHaveLength(1);
+    expect(release).toMatch(/vsce package .*--out lingr\.vsix/);
+    expect(release).toMatch(/vsce publish .*--packagePath lingr\.vsix/);
+    expect(release).toMatch(/ovsx publish lingr\.vsix/);
+  });
+
+  test("C-3: CI tests Windows, macOS and Linux", async () => {
+    const ci = await readFile(".github/workflows/ci.yml", "utf8");
+    expect(ci).toMatch(/os: \[ubuntu-latest, macos-latest, windows-latest\]/);
+    expect(ci).toMatch(/run: npm run test:integration/);
+  });
+
+  test("C-4: installs and runs from Open VSX in VS Code forks", async () => {
+    const pkg = await manifest();
+    // Nothing a fork may lack: no required extension, no Microsoft-only extension looked up.
+    expect(pkg.extensionDependencies ?? []).toEqual([]);
+    expect(pkg.extensionPack ?? []).toEqual([]);
+    for (const { text } of await sources()) {
+      expect(text).not.toMatch(/getExtension(<[^>]*>)?\("(ms-|github\.|vscode\.(?!git"))/);
+    }
+    // Open VSX requires a license and a repository.
+    expect(pkg.license).toBe("MIT");
+    expect(pkg.repository?.url).toMatch(/^https:\/\/github\.com\//);
+  });
+
+  test("C-6: works for any text file, with no language-specific logic", async () => {
+    const pkg = await manifest();
+    expect((pkg.activationEvents ?? []).filter((e) => e.startsWith("onLanguage"))).toEqual([]);
+    expect(pkg.contributes.languages).toBeUndefined();
+    for (const { path, text } of await sources()) {
+      // No language named in code: no languageId compared with a literal.
+      expect(text, path).not.toMatch(
+        /languageId\s*[!=]==?\s*["'`]|["'`]\s*[!=]==?\s*\S*languageId/,
+      );
+      expect(text, path).not.toMatch(/\blanguage:\s*"/);
+      // The Lingr view only copies the language of its file, for highlighting (AC-9.1).
+      if (path !== "vscode/lingrView.ts") expect(text, path).not.toMatch(/languageId/);
+    }
+  });
 });
