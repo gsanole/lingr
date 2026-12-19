@@ -1,9 +1,71 @@
-import { describe, test } from "vitest";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { CommitReader, readCommitGhosts, readHead } from "../../../src/core/git/reader";
+import { gitRunner } from "../../../src/core/git/runner";
+import type { Ghost } from "../../../src/core/model";
+import { fixture, type FixtureBuilder, type FixtureRepo } from "../../helpers/fixture";
+
+const repos: FixtureRepo[] = [];
+afterEach(async () => {
+  await Promise.all(repos.splice(0).map((r) => r.cleanup()));
+});
+
+const lines = (...l: string[]) => l.map((x) => `${x}\n`).join("");
+
+async function build(builder: FixtureBuilder): Promise<FixtureRepo> {
+  const repo = await builder.build();
+  repos.push(repo);
+  return repo;
+}
+
+/** Commit ghosts for `path` in the repository's working tree. */
+async function ghostsIn(repo: FixtureRepo, path: string, lookback: number): Promise<Ghost[]> {
+  const git = gitRunner({ gitPath: "git", cwd: repo.dir });
+  const current = await readFile(join(repo.dir, path), "utf8");
+  return readCommitGhosts(new CommitReader(git), {
+    path,
+    head: await readHead(git),
+    current,
+    lookback,
+  });
+}
+
+const label = (g: Ghost) =>
+  g.attribution.kind === "commit"
+    ? `${g.text}@${String(g.anchor)}-${String(g.attribution.age)}`
+    : "not a commit ghost";
 
 describe("FR-4 Commit ghosts", () => {
-  test.todo(
-    "AC-4.1: with a look-back of 2, a line removed in the latest commit touching the file is a ghost labeled -1",
-  );
+  test("AC-4.1: with a look-back of 2, a line removed in the latest commit touching the file is a ghost labeled -1", async () => {
+    const repo = await build(
+      fixture()
+        .commit("payments.py", lines("a", "L", "b"))
+        .commit("other.txt", "x\n")
+        .commit("payments.py", lines("a", "b"), { author: "Dana", message: "Drop L\n\nBody" })
+        .commit("other.txt", "y\n"),
+    );
+    const ghosts = await ghostsIn(repo, "payments.py", 2);
+    expect(ghosts.map(label)).toEqual(["L@0-1"]);
+    const attribution = ghosts[0]?.attribution;
+    expect(attribution?.kind === "commit" && attribution.commit).toMatchObject({
+      author: "Dana",
+      date: Date.UTC(2026, 0, 1, 2),
+      message: "Drop L\n\nBody",
+    });
+    expect(ghosts[0]?.removedAt).toBe(Date.UTC(2026, 0, 1, 2));
+  });
+
+  test("AC-4.1: ghosts are placed in the working-tree text, including uncommitted edits", async () => {
+    const repo = await build(
+      fixture()
+        .commit("a.txt", lines("a", "L", "b"))
+        .commit("a.txt", lines("a", "b"))
+        .write("a.txt", lines("new", "a", "b")),
+    );
+    expect((await ghostsIn(repo, "a.txt", 2)).map(label)).toEqual(["L@1-1"]);
+  });
+
   test.todo(
     "AC-4.2: a line removed 3 commits back is hidden at look-back 2 and shown as -3 at look-back 3",
   );
