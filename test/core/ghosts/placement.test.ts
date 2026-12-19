@@ -42,6 +42,15 @@ describe("FR-5 Ghost placement", () => {
     // After moving up, x still follows its new anchor when it moves.
     expect(anchorOf("x", "a b x c", "a b c", "a c", "n a c")).toBe(1);
   });
-  test.todo("AC-5.3: a ghost with no surviving line above appears at the top of the file");
+  test("AC-5.3: a ghost with no surviving line above appears at the top of the file", () => {
+    // x is the first line when it is removed.
+    expect(anchorOf("x", "x a b", "a b")).toBe(-1);
+    // x's anchor a is the first line and is later removed.
+    expect(anchorOf("x", "a x b", "a b", "b")).toBe(-1);
+    // Lines inserted above later do not pull x off the top.
+    expect(anchorOf("x", "x a", "a", "n a")).toBe(-1);
+    // Every line is removed, so the current file is empty.
+    expect(anchorOf("x", "a x", "a", "")).toBe(-1);
+  });
   test.todo("AC-5.4: ghosts sharing an anchor keep their original order, oldest removal last");
 });
