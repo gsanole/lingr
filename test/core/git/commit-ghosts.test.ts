@@ -1,7 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { CommitReader, readCommitGhosts, readHead } from "../../../src/core/git/reader";
+import {
+  CommitReader,
+  readCommitGhosts,
+  readHead,
+  type CommitChange,
+} from "../../../src/core/git/reader";
 import { gitRunner } from "../../../src/core/git/runner";
 import type { Ghost } from "../../../src/core/model";
 import { fixture, type FixtureBuilder, type FixtureRepo } from "../../helpers/fixture";
@@ -113,6 +118,29 @@ describe("FR-4 Commit ghosts", () => {
     );
     expect((await ghostsIn(repo, "lib/b.py", 2)).map(label)).toEqual(["L@0-2", "f@4-1"]);
   });
+  test("AC-4.1: a change between two listed commits, such as from a merge, is not credited to the later one", async () => {
+    const commit = (n: number) => ({
+      hash: String(n).repeat(40),
+      shortHash: String(n).repeat(7),
+      author: "Dana",
+      date: Date.UTC(2026, 0, 1, n),
+      message: `commit ${String(n)}`,
+    });
+    // Commit 1 removes L. Something not listed (a merge) then removes Y. Commit 2 removes b.
+    const changes: CommitChange[] = [
+      { commit: commit(1), before: ["a", "L", "b", "Y"], after: ["a", "b", "Y"] },
+      { commit: commit(2), before: ["a", "b"], after: ["a"] },
+    ];
+    const reader = { recentChanges: () => Promise.resolve(changes) };
+    const ghosts = await readCommitGhosts(reader, {
+      path: "a.txt",
+      head: "h",
+      current: "a\n",
+      lookback: 2,
+    });
+    expect(ghosts.map(label)).toEqual(["b@0-1", "L@0-2"]);
+  });
+
   test.todo(
     "AC-4.5: a SHA-256 repository gives the same ghosts, attribution and short hashes as SHA-1",
   );

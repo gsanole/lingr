@@ -1,4 +1,5 @@
 // Commit reader (FR-4): the last N commits that touched a file, each read once and cached.
+import { normalizeLine } from "../diff/diff";
 import { commitGhosts, type CommitVersion } from "../ghosts/commits";
 import type { CommitInfo, Ghost } from "../model";
 import type { Git } from "./runner";
@@ -138,16 +139,30 @@ export interface CommitGhostRequest {
   lookback: number;
 }
 
-/** Commit ghosts for a file, read from git and placed in its current text. */
+/**
+ * Commit ghosts for a file, read from git and placed in its current text. When a commit's
+ * "before" differs from the previous commit's "after", something not listed (a merge) changed
+ * the file in between: that gap moves anchors, but its removals are not credited to a commit.
+ */
 export async function readCommitGhosts(
-  reader: CommitReader,
+  reader: Pick<CommitReader, "recentChanges">,
   { path, head, current, lookback }: CommitGhostRequest,
 ): Promise<Ghost[]> {
   const changes = await reader.recentChanges(path, head, lookback);
-  const first = changes[0];
-  if (first === undefined) return [];
-  const versions: CommitVersion[] = [{ text: first.before.join("\n"), commit: first.commit }];
-  for (const change of changes)
+  const versions: CommitVersion[] = [];
+  let previous: string[] | undefined;
+  for (const change of changes) {
+    if (previous === undefined || !sameLines(previous, change.before)) {
+      versions.push({ text: change.before.join("\n") });
+    }
     versions.push({ text: change.after.join("\n"), commit: change.commit });
+    previous = change.after;
+  }
   return commitGhosts(versions, current, lookback);
+}
+
+function sameLines(a: readonly string[], b: readonly string[]): boolean {
+  return (
+    a.length === b.length && a.every((line, i) => normalizeLine(line) === normalizeLine(b[i] ?? ""))
+  );
 }
