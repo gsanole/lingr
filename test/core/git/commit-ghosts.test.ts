@@ -7,9 +7,9 @@ import {
   headVersion,
   insideGitRepository,
   readCommitGhosts,
-  readHead,
   type CommitChange,
 } from "../../../src/core/git/reader";
+import { readHead } from "../../../src/core/git/head";
 import { gitRunner } from "../../../src/core/git/runner";
 import type { Ghost } from "../../../src/core/model";
 import { fixture, type FixtureBuilder, type FixtureRepo } from "../../helpers/fixture";

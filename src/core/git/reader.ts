@@ -18,11 +18,6 @@ export interface CommitChange {
 /** More context lines than any file Lingr reads, so a diff holds both whole versions. */
 const FULL_CONTEXT = "-U1000000";
 
-/** The commit HEAD points at. */
-export async function readHead(git: Git): Promise<string> {
-  return (await git(["rev-parse", "--verify", "HEAD"])).trim();
-}
-
 /**
  * Reads the last N commits that touched a file (P-4, P-5). Each commit's content is read once
  * and cached; a listing is cached per HEAD and file, so a save with HEAD unchanged runs no git

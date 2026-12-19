@@ -4,7 +4,8 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import * as vscode from "vscode";
 import { gitKnows, type Repository, type Workspace } from "../core/eligibility";
 import { GitHealth } from "../core/git/health";
-import { CommitReader, headVersion, insideGitRepository, readHead } from "../core/git/reader";
+import { gitDirs, readHead, type GitDirs } from "../core/git/head";
+import { CommitReader, headVersion, insideGitRepository } from "../core/git/reader";
 import { type Git, gitRunner, resolveGitPath } from "../core/git/runner";
 import { Recorder } from "../core/snapshots/recorder";
 import { SnapshotStore } from "../core/snapshots/store";
@@ -29,6 +30,8 @@ export class Folder implements vscode.Disposable {
   readonly store: SnapshotStore;
   readonly reader: CommitReader;
   readonly recorder: Recorder;
+  /** Git's folders, once read; HEAD is read from their files when it can be (AC-1.2). */
+  dirs: GitDirs | undefined;
   #head: Promise<string | undefined> | undefined;
   readonly #headTexts = new Map<string, Promise<string | undefined>>();
   readonly #disposables: vscode.Disposable[] = [];
@@ -57,7 +60,7 @@ export class Folder implements vscode.Disposable {
   /** The commit HEAD points at, cached until git's state changes; undefined before a commit. */
   head(): Promise<string | undefined> {
     if (!this.inRepository) return Promise.resolve(undefined);
-    this.#head ??= readHead(this.git).catch(() => undefined);
+    this.#head ??= readHead(this.git, this.dirs).catch(() => undefined);
     return this.#head;
   }
 
@@ -236,21 +239,15 @@ export class Folders implements vscode.Disposable {
 
 /** Watches git's own state files, wherever the repository keeps them. */
 async function watchGit(folder: Folder, changed: () => void, report: (e: unknown) => void) {
-  let dirs: string[];
   try {
-    const out = await folder.git(["rev-parse", "--absolute-git-dir", "--git-common-dir"]);
-    dirs = [
-      ...new Set(
-        out
-          .split(/\r?\n/)
-          .filter(Boolean)
-          .map((dir) => resolve(folder.root, dir)),
-      ),
-    ];
+    folder.dirs = await gitDirs(folder.git, folder.root);
   } catch (error) {
     report(error);
     return;
   }
+  // Only once git's folders are known can a change in them be seen: HEAD may have moved.
+  folder.gitChanged();
+  const dirs = [...new Set([folder.dirs.gitDir, folder.dirs.commonDir])];
   let timer: ReturnType<typeof setTimeout> | undefined;
   const settle = (): void => {
     clearTimeout(timer);

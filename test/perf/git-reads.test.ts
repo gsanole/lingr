@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { CommitReader, readHead } from "../../src/core/git/reader";
+import { readHead } from "../../src/core/git/head";
+import { CommitReader } from "../../src/core/git/reader";
 import { gitRunner, type Git } from "../../src/core/git/runner";
 import { fixture, type FixtureBuilder, type FixtureRepo } from "../helpers/fixture";
 

@@ -1,7 +1,8 @@
 // All ghosts of one file: session ghosts from its stored snapshots (FR-3) and commit ghosts
 // from git (FR-4), combined so a removal both saved and committed shows once (AC-3.4).
 import type { CommitReader } from "../git/reader";
-import { readCommitGhosts, readHead } from "../git/reader";
+import { readHead } from "../git/head";
+import { readCommitGhosts } from "../git/reader";
 import type { Git } from "../git/runner";
 import type { Ghost } from "../model";
 import type { SnapshotStore } from "../snapshots/store";
