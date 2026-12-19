@@ -148,6 +148,40 @@ describe("P-4 Ghosts of one file: git reads", () => {
     expect(calls).toHaveLength(readsForFirst);
   });
 
+  test("AC-1.2: git is asked for commit ghosts while the session history is still being read", async () => {
+    const { dir } = await repo(
+      fixture().commit("a.py", "x\ny\nz\n").commit("a.py", "x\nz\n", { message: "Drop y" }),
+    );
+    const real = gitRunner({ gitPath: "git", cwd: dir });
+    // The history is only read once git has been asked for the file's commits: reading them
+    // one after the other would never finish.
+    let asked: () => void = () => undefined;
+    const gitAsked = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const git = (args: readonly string[]) => {
+      if (args[0] === "log") asked();
+      return real(args);
+    };
+    const store = {
+      history: async () => {
+        await gitAsked;
+        return [];
+      },
+    };
+    const commits = { git, reader: new CommitReader(git) };
+
+    const ghosts = await fileGhosts({
+      ...options,
+      store,
+      commits,
+      path: "a.py",
+      current: "x\nz\n",
+    });
+
+    expect(ghosts.map((ghost) => ghost.text)).toEqual(["y"]);
+  });
+
   test("P-4: a cache that knows there is no HEAD yet means no commit ghosts", async () => {
     const { dir } = await repo(fixture().write("a.py", "a\n"));
     const git = gitRunner({ gitPath: "git", cwd: dir });

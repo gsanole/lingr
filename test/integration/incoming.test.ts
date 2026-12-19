@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { PALETTES } from "../../src/core/palette";
 import type { LingrApi } from "../../src/vscode/extension";
 import type { RefreshEvent } from "../../src/vscode/surface";
+import { timeline, traceProcesses } from "./gitTrace";
 import {
   activateLingr,
   closeAll,
@@ -36,21 +37,31 @@ suite("FR-1 Incoming lines", () => {
     const editor = await open("incoming/commit.py");
     await setTextAndSave(editor, "a\nb\nc\n");
     await untilIncoming(lingr, editor.document.uri, [1]);
-    const refreshes: RefreshEvent[] = [];
+    const refreshes: (RefreshEvent & { end: number })[] = [];
     const listener = lingr.onDidRefresh((event) => {
-      if (event.uri === editor.document.uri.toString()) refreshes.push(event);
+      if (event.uri === editor.document.uri.toString()) {
+        refreshes.push({ ...event, end: performance.now() });
+      }
     });
+    const trace = traceProcesses();
 
     try {
       await commit(["incoming/commit.py"], "Add b");
       await untilIncoming(lingr, editor.document.uri, []);
     } finally {
       listener.dispose();
+      trace.stop();
     }
 
     const last = refreshes.at(-1);
     assert.ok(last, "the commit made Lingr work the file out again");
-    assert.ok(last.ms <= 200, `updating after the commit took ${last.ms.toFixed(1)} ms`);
+    // The processes running while Lingr worked the file out, logged for the timing trend.
+    const processes = timeline(trace.processes, last.end - last.ms, last.end);
+    console.log(`AC-1.2 timing: ${last.ms.toFixed(1)} ms; ${processes}`);
+    assert.ok(
+      last.ms <= 200,
+      `updating after the commit took ${last.ms.toFixed(1)} ms; processes: ${processes}`,
+    );
   });
 
   test("AC-1.3: every line of an untracked new file shows as incoming", async () => {
