@@ -97,12 +97,19 @@ export async function readEligible(workspace: Workspace, file: string): Promise<
     }
     // Read one byte past the limit at most, so a huge file is never loaded whole.
     const content = await readUpTo(handle, MAX_FILE_BYTES + 1);
-    if (content.length > MAX_FILE_BYTES) return no("too-large");
-    if (content.subarray(0, BINARY_SCAN_BYTES).includes(0)) return no("binary");
+    const problem = contentProblem(content);
+    if (problem !== undefined) return no(problem);
     return { ok: true, path: given, content };
   } finally {
     await handle.close();
   }
+}
+
+/** S-5 for content of any origin, such as unsaved editor text (AC-7.4). */
+export function contentProblem(content: Uint8Array): "too-large" | "binary" | undefined {
+  if (content.length > MAX_FILE_BYTES) return "too-large";
+  if (content.subarray(0, BINARY_SCAN_BYTES).includes(0)) return "binary";
+  return undefined;
 }
 
 async function readUpTo(handle: FileHandle, limit: number): Promise<Buffer> {

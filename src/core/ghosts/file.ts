@@ -1,0 +1,48 @@
+// All ghosts of one file: session ghosts from its stored snapshots (FR-3) and commit ghosts
+// from git (FR-4), combined so a removal both saved and committed shows once (AC-3.4).
+import type { CommitReader } from "../git/reader";
+import { readCommitGhosts, readHead } from "../git/reader";
+import type { Git } from "../git/runner";
+import type { Ghost } from "../model";
+import type { SnapshotStore } from "../snapshots/store";
+import { combineGhosts } from "./combine";
+import { type Snapshot, sessionGhosts } from "./session";
+
+export interface FileGhostRequest {
+  store: Pick<SnapshotStore, "history">;
+  /** Absent when the workspace is not a git repository (AC-13.1). */
+  commits?: { git: Git; reader: Pick<CommitReader, "recentChanges"> };
+  /** Workspace-relative, `/`-separated. */
+  path: string;
+  /** The file's text now, saved or not. */
+  current: string;
+  now: number;
+  sessionLookbackMinutes: number;
+  commitLookback: number;
+}
+
+export async function fileGhosts(request: FileGhostRequest): Promise<Ghost[]> {
+  const { store, commits, path, current, now } = request;
+  const snapshots: Snapshot[] = (await store.history(path)).map(({ text, time, source }) => ({
+    text,
+    time,
+    // A baseline always starts the history, so it never removes a line or labels a ghost.
+    source: source === "baseline" ? "external" : source,
+  }));
+  const session = sessionGhosts(snapshots, current, {
+    now,
+    lookbackMinutes: request.sessionLookbackMinutes,
+  });
+  return combineGhosts(await commitGhostsOf(request, commits), session, current);
+}
+
+async function commitGhostsOf(
+  { path, current, commitLookback }: FileGhostRequest,
+  commits: FileGhostRequest["commits"],
+): Promise<Ghost[]> {
+  if (commits === undefined) return [];
+  // A repository with no commit yet has no HEAD, and so no commit ghosts.
+  const head = await readHead(commits.git).catch(() => undefined);
+  if (head === undefined) return [];
+  return readCommitGhosts(commits.reader, { path, head, current, lookback: commitLookback });
+}

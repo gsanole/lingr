@@ -1,0 +1,107 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { fileGhosts } from "../../../src/core/ghosts/file";
+import { CommitReader } from "../../../src/core/git/reader";
+import { gitRunner } from "../../../src/core/git/runner";
+import { SnapshotStore } from "../../../src/core/snapshots/store";
+import { fixture, type FixtureRepo } from "../../helpers/fixture";
+
+const MINUTE = 60_000;
+const NOW = Date.UTC(2026, 11, 19, 12);
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
+});
+
+async function repo(builder = fixture()): Promise<FixtureRepo> {
+  const built = await builder.build();
+  cleanups.push(built.cleanup);
+  return built;
+}
+
+const options = { now: NOW, sessionLookbackMinutes: 60, commitLookback: 2 };
+
+describe("FR-3, FR-4 Ghosts of one file", () => {
+  test("AC-3.1: a line removed between saves within the look-back is a session ghost", async () => {
+    const { dir } = await repo(fixture().commit("a.py", "keep\nold\nend\n"));
+    const store = new SnapshotStore(dir);
+    const head = () => Promise.resolve("keep\nold\nend\n");
+    await store.write("a.py", "keep\nend\n", {
+      time: NOW - MINUTE,
+      source: "external",
+      baseline: head,
+    });
+    const git = gitRunner({ gitPath: "git", cwd: dir });
+
+    const ghosts = await fileGhosts({
+      ...options,
+      store,
+      commits: { git, reader: new CommitReader(git) },
+      path: "a.py",
+      current: "keep\nend\n",
+    });
+
+    expect(ghosts).toEqual([
+      {
+        text: "old",
+        anchor: 0,
+        removedAt: NOW - MINUTE,
+        attribution: { kind: "session", source: "external" },
+      },
+    ]);
+  });
+
+  test("AC-3.2: a session removal older than the look-back is not shown", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "a\nb\n", { time: NOW - 61 * MINUTE, source: "you" });
+    await store.write("a.py", "a\n", { time: NOW - 61 * MINUTE, source: "you" });
+
+    expect(await fileGhosts({ ...options, store, path: "a.py", current: "a\n" })).toEqual([]);
+  });
+
+  test("AC-3.4: a removal both saved and committed shows only the commit ghost", async () => {
+    const { dir } = await repo(
+      fixture()
+        .commit("a.py", "x\ny\nz\n", { author: "Dana" })
+        .commit("a.py", "x\nz\n", { author: "Dana", message: "Drop y" }),
+    );
+    const store = new SnapshotStore(dir);
+    await store.write("a.py", "x\ny\nz\n", { time: NOW - 2 * MINUTE, source: "you" });
+    await store.write("a.py", "x\nz\n", { time: NOW - MINUTE, source: "you" });
+    const git = gitRunner({ gitPath: "git", cwd: dir });
+
+    const ghosts = await fileGhosts({
+      ...options,
+      store,
+      commits: { git, reader: new CommitReader(git) },
+      path: "a.py",
+      current: "x\nz\n",
+    });
+
+    expect(ghosts).toHaveLength(1);
+    expect(ghosts[0]).toMatchObject({
+      text: "y",
+      anchor: 0,
+      attribution: { kind: "commit", age: 1 },
+    });
+  });
+
+  test("AC-3.1: outside a git repository, or before the first commit, only session ghosts show", async () => {
+    const { dir } = await repo(fixture().write("a.py", "a\n"));
+    const store = new SnapshotStore(dir);
+    await store.write("a.py", "a\nb\n", { time: NOW - 2 * MINUTE, source: "you" });
+    await store.write("a.py", "a\n", { time: NOW - MINUTE, source: "you" });
+    const git = gitRunner({ gitPath: "git", cwd: dir });
+    const request = { ...options, store, path: "a.py", current: "a\n" };
+
+    for (const commits of [undefined, { git, reader: new CommitReader(git) }]) {
+      const ghosts = await fileGhosts({ ...request, commits });
+      expect(ghosts.map((ghost) => ghost.text)).toEqual(["b"]);
+    }
+  });
+});

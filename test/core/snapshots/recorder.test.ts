@@ -1,0 +1,252 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { Workspace } from "../../../src/core/eligibility";
+import { gitRunner } from "../../../src/core/git/runner";
+import { BATCH_MS, Recorder, type RecorderOptions } from "../../../src/core/snapshots/recorder";
+import { SnapshotStore } from "../../../src/core/snapshots/store";
+import { fixture, type FixtureRepo } from "../../helpers/fixture";
+
+let repo: FixtureRepo;
+let store: SnapshotStore;
+let workspace: Workspace;
+let clock: number;
+
+/** A scheduler the test fires by hand, recording every delay asked for. */
+function manualScheduler() {
+  const pending = new Set<() => void>();
+  const delays: number[] = [];
+  const schedule = (action: () => void, ms: number): (() => void) => {
+    delays.push(ms);
+    pending.add(action);
+    return () => pending.delete(action);
+  };
+  const fire = (): void => {
+    const actions = [...pending];
+    pending.clear();
+    for (const action of actions) action();
+  };
+  return { schedule, fire, pending, delays };
+}
+
+beforeEach(async () => {
+  repo = await fixture()
+    .commit("a.py", "a\nb\nc\n")
+    .commit(".gitignore", "*.log\n")
+    .write("notes.md", "notes\n")
+    .build();
+  store = new SnapshotStore(repo.dir);
+  workspace = {
+    root: repo.dir,
+    repository: { kind: "git", git: gitRunner({ gitPath: "git", cwd: repo.dir }) },
+    exclude: [],
+  };
+  clock = 1_000;
+});
+
+afterEach(async () => {
+  await repo.cleanup();
+});
+
+function recorder(extra: Partial<RecorderOptions> = {}) {
+  const scheduler = manualScheduler();
+  const errors: unknown[] = [];
+  const instance = new Recorder({
+    store,
+    workspace,
+    baseline: () => Promise.resolve(undefined),
+    now: () => clock,
+    schedule: scheduler.schedule,
+    report: (error) => errors.push(error),
+    ...extra,
+  });
+  return { recorder: instance, scheduler, errors };
+}
+
+const file = (path: string): string => join(repo.dir, path);
+const sources = async (path: string) =>
+  (await store.history(path)).map(({ text, source }) => ({ text, source }));
+
+describe("D-5 Recording saves and disk changes", () => {
+  test("AC-7.2: a save made in the editor is snapshotted as You or in-editor tool", async () => {
+    const { recorder: r } = recorder();
+    await writeFile(file("a.py"), "a\nc\n");
+
+    r.saved(file("a.py"));
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "a\nc\n", source: "you" }]);
+  });
+
+  test("AC-7.3: a disk change with no matching editor save is snapshotted as External", async () => {
+    const { recorder: r, scheduler } = recorder();
+    await writeFile(file("a.py"), "a\n");
+
+    r.changed(file("a.py"));
+    expect(await sources("a.py")).toEqual([]);
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "a\n", source: "external" }]);
+  });
+
+  test("T-7: external writes to one file are batched until it is quiet for 300 ms", async () => {
+    const { recorder: r, scheduler } = recorder();
+    for (const text of ["one\n", "two\n", "three\n"]) {
+      await writeFile(file("a.py"), text);
+      r.changed(file("a.py"));
+    }
+
+    expect(scheduler.delays).toEqual([BATCH_MS, BATCH_MS, BATCH_MS]);
+    expect(scheduler.pending.size).toBe(1);
+    scheduler.fire();
+    await r.idle();
+
+    expect(BATCH_MS).toBe(300);
+    expect(await sources("a.py")).toEqual([{ text: "three\n", source: "external" }]);
+  });
+
+  test("T-7: each file has its own batch", async () => {
+    const { recorder: r, scheduler } = recorder();
+    await writeFile(file("a.py"), "new a\n");
+    await writeFile(file("notes.md"), "new notes\n");
+
+    r.changed(file("a.py"));
+    r.changed(file("notes.md"));
+    expect(scheduler.pending.size).toBe(2);
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "new a\n", source: "external" }]);
+    expect(await sources("notes.md")).toEqual([{ text: "new notes\n", source: "external" }]);
+  });
+
+  test("AC-7.2: the disk change caused by an editor save matches its hash and is not External", async () => {
+    // Typing goes on after the save: the save's own write must not snapshot that text.
+    const { recorder: r, scheduler } = recorder({ unsaved: () => "saved\nstill typing\n" });
+    await writeFile(file("a.py"), "saved\n");
+    r.saved(file("a.py"));
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "saved\n", source: "you" }]);
+  });
+
+  test("AC-7.3: an agent writing back content the editor saved earlier is still External", async () => {
+    const { recorder: r, scheduler } = recorder();
+    const step = async (text: string, how: "saved" | "changed"): Promise<void> => {
+      clock += 1;
+      await writeFile(file("a.py"), text);
+      if (how === "saved") r.saved(file("a.py"));
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+    };
+
+    await step("mine\n", "saved");
+    await step("agent\n", "changed");
+    await step("mine\n", "changed");
+
+    expect(await sources("a.py")).toEqual([
+      { text: "mine\n", source: "you" },
+      { text: "agent\n", source: "external" },
+      { text: "mine\n", source: "external" },
+    ]);
+  });
+
+  test("AC-7.4: an external write over unsaved edits snapshots both versions, each labeled by source", async () => {
+    const { recorder: r, scheduler } = recorder({
+      unsaved: (path) => (path === file("a.py") ? "a\nb\nc\nmy edit\n" : undefined),
+    });
+    await writeFile(file("a.py"), "agent\n");
+
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([
+      { text: "a\nb\nc\nmy edit\n", source: "you" },
+      { text: "agent\n", source: "external" },
+    ]);
+  });
+
+  test("AC-7.4: unsaved edits that may not be snapshotted are left out", async () => {
+    const { recorder: r, scheduler } = recorder({ unsaved: () => "binary\u0000text\n" });
+    await writeFile(file("a.py"), "agent\n");
+
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "agent\n", source: "external" }]);
+  });
+
+  test("AC-3.1: a file seen for the first time starts from its git HEAD version", async () => {
+    const asked: string[] = [];
+    const { recorder: r } = recorder({
+      baseline: (path) => {
+        asked.push(path);
+        return Promise.resolve("a\nb\nc\n");
+      },
+    });
+    await writeFile(file("a.py"), "a\nc\n");
+
+    r.saved(file("a.py"));
+    await r.idle();
+
+    expect(asked).toEqual(["a.py"]);
+    expect(await sources("a.py")).toEqual([
+      { text: "a\nb\nc\n", source: "baseline" },
+      { text: "a\nc\n", source: "you" },
+    ]);
+  });
+
+  test("S-2: files that may not be snapshotted are skipped, and Lingr's and git's folders are not watched", async () => {
+    const { recorder: r, scheduler } = recorder();
+    await writeFile(file("debug.log"), "ignored\n");
+    await writeFile(file(".env"), "SECRET=1\n");
+
+    r.saved(file("debug.log"));
+    r.changed(file(".env"));
+    r.changed(file(join(".lingr", "index", "x.jsonl")));
+    r.changed(file(join(".git", "index")));
+    r.changed(file(join(".GIT", "HEAD")));
+    expect(scheduler.pending.size).toBe(1);
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("debug.log")).toEqual([]);
+    expect(await sources(".env")).toEqual([]);
+  });
+
+  test("T-7: a failing step is reported and later events are still recorded", async () => {
+    const { recorder: r, errors } = recorder({
+      baseline: (path) =>
+        path === "a.py" ? Promise.reject(new Error("git failed")) : Promise.resolve(undefined),
+    });
+    await writeFile(file("notes.md"), "later\n");
+
+    r.saved(file("a.py"));
+    r.saved(file("notes.md"));
+    await r.idle();
+
+    expect(errors).toHaveLength(1);
+    expect(await sources("notes.md")).toEqual([{ text: "later\n", source: "you" }]);
+  });
+
+  test("AC-7.3: the default scheduler waits 300 ms of real time", async () => {
+    const r = new Recorder({ store, workspace, baseline: () => Promise.resolve(undefined) });
+    await writeFile(file("a.py"), "timed\n");
+
+    r.changed(file("a.py"));
+    r.changed(file("a.py"));
+    await new Promise((done) => setTimeout(done, 100));
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+    await new Promise((done) => setTimeout(done, 400));
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "timed\n", source: "external" }]);
+  });
+});

@@ -1,7 +1,7 @@
 // Activate / deactivate, wiring only.
 import * as vscode from "vscode";
 import { ensureStoreIgnored } from "../core/snapshots/gitignore";
-import { SnapshotStore } from "../core/snapshots/store";
+import { storeFor, watchWorkspace } from "./events";
 
 const CLEAR_COMMAND = "lingr.clearSessionSnapshots";
 const DELETE = "Delete";
@@ -10,6 +10,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(CLEAR_COMMAND, () => guarded(clearSnapshots)),
   );
+  watchWorkspace(context);
   // Runs after activation returns, so it never delays startup (P-7).
   void guarded(() =>
     ignoreStores(localFolders(), (message) => {
@@ -44,7 +45,7 @@ async function clearSnapshots(): Promise<void> {
     DELETE,
   );
   if (answer !== DELETE) return;
-  await Promise.all(localFolders().map((folder) => new SnapshotStore(folder).clear()));
+  await Promise.all(localFolders().map((folder) => storeFor(folder).clear()));
 }
 
 /** Workspace folders on this machine's disk; Lingr keeps no snapshots for remote ones. */

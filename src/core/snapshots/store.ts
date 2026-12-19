@@ -14,10 +14,11 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { gzip as gzipCallback } from "node:zlib";
+import { gunzip as gunzipCallback, gzip as gzipCallback } from "node:zlib";
 import type { Source } from "../model";
 
 const gzip = promisify(gzipCallback);
+const gunzip = promisify(gunzipCallback);
 
 export const STORE_DIR = ".lingr";
 /** AC-12.3: snapshots older than 7 days are deleted. */
@@ -27,18 +28,33 @@ export const MAX_BYTES = 100_000_000;
 
 const OBJECT_NAME = /^[0-9a-f]{64}\.gz$/;
 
+/**
+ * Who wrote a snapshot. "baseline" marks a file's git HEAD version, stored before its first
+ * snapshot (D-5); it starts the file's history and never removes a line itself.
+ */
+export type SnapshotSource = Source | "baseline";
+
 /** One line of a file's index. */
 export interface IndexEntry {
   /** When the snapshot was taken, in milliseconds since the epoch. */
   time: number;
   /** SHA-256 of the snapshot's bytes, which names its object. */
   hash: string;
-  source: Source;
+  source: SnapshotSource;
+}
+
+/** A snapshot read back from the store. */
+export interface StoredSnapshot {
+  text: string;
+  time: number;
+  source: SnapshotSource;
 }
 
 export interface WriteOptions {
   time: number;
   source: Source;
+  /** The file's git HEAD version, stored first when the file has no snapshot yet. */
+  baseline?: () => Promise<string | undefined>;
 }
 
 export interface PruneOptions {
@@ -103,15 +119,50 @@ export class SnapshotStore {
   write(path: string, content: string | Uint8Array, options: WriteOptions): Promise<void> {
     return this.#serial(async () => {
       const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
-      const hash = sha256(bytes);
-      const text = await this.#readIndex(path);
-      if (parseIndex(text).at(-1)?.hash === hash) return;
-      await this.#writeObject(hash, bytes);
-      const entry: IndexEntry = { time: options.time, hash, source: options.source };
-      // Start on a new line if a crash cut the last one short, so this entry stays readable.
-      const separator = text === "" || text.endsWith("\n") ? "" : "\n";
-      await mkdir(join(this.#dir, "index"), { recursive: true });
-      await appendFile(this.#indexPath(path), `${separator}${JSON.stringify(entry)}\n`);
+      let text = await this.#readIndex(path);
+      if (parseIndex(text).length === 0 && options.baseline) {
+        const baseline = await options.baseline();
+        if (baseline !== undefined) {
+          await this.#append(path, text, Buffer.from(baseline, "utf8"), {
+            time: options.time,
+            source: "baseline",
+          });
+          text = await this.#readIndex(path);
+        }
+      }
+      await this.#append(path, text, bytes, { time: options.time, source: options.source });
+    });
+  }
+
+  /** Appends a snapshot to the index whose current text is `text`, unless it repeats the last one. */
+  async #append(
+    path: string,
+    text: string,
+    bytes: Uint8Array,
+    { time, source }: Omit<IndexEntry, "hash">,
+  ): Promise<void> {
+    const hash = sha256(bytes);
+    if (parseIndex(text).at(-1)?.hash === hash) return;
+    await this.#writeObject(hash, bytes);
+    const entry: IndexEntry = { time, hash, source };
+    // Start on a new line if a crash cut the last one short, so this entry stays readable.
+    const separator = text === "" || text.endsWith("\n") ? "" : "\n";
+    await mkdir(join(this.#dir, "index"), { recursive: true });
+    await appendFile(this.#indexPath(path), `${separator}${JSON.stringify(entry)}\n`);
+  }
+
+  /** The file's snapshots, oldest first. Snapshots whose object is gone are left out. */
+  history(path: string): Promise<StoredSnapshot[]> {
+    return this.#serial(async () => {
+      const snapshots: StoredSnapshot[] = [];
+      for (const { time, hash, source } of parseIndex(await this.#readIndex(path))) {
+        const object = await readFile(join(this.#dir, "objects", `${hash}.gz`)).catch(
+          () => undefined,
+        );
+        if (object === undefined) continue;
+        snapshots.push({ text: (await gunzip(object)).toString("utf8"), time, source });
+      }
+      return snapshots;
     });
   }
 

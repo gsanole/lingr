@@ -1,15 +1,18 @@
 // Git command-line runner (D-1). Git always runs with an argument array and shell: false.
+// execFile is read each time git runs (the bundle reads the import live), so the P-1 test can
+// count every process the extension starts.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-
-const run = promisify(execFile);
 
 /** Runs git with these arguments in the repository and resolves with its standard output. */
 export type Git = (args: readonly string[]) => Promise<string>;
 
 export interface GitRunnerOptions {
-  /** The git executable: from VS Code's git extension, or `git` on the PATH. */
-  gitPath: string;
+  /**
+   * The git executable: from VS Code's git extension, or `git` on the PATH. A function is
+   * asked each time git runs, as the git extension may report its path later.
+   */
+  gitPath: string | (() => string);
   /** The repository's working-tree root. */
   cwd: string;
 }
@@ -26,8 +29,9 @@ export function gitRunner({ gitPath, cwd }: GitRunnerOptions): Git {
     GIT_TERMINAL_PROMPT: "0",
   };
   return async (args) => {
+    const run = promisify(execFile);
     const { stdout } = await run(
-      gitPath,
+      typeof gitPath === "string" ? gitPath : gitPath(),
       ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args],
       { cwd, env, shell: false, windowsHide: true, maxBuffer: MAX_OUTPUT_BYTES, encoding: "utf8" },
     );
