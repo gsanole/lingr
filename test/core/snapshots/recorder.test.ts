@@ -121,6 +121,37 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("notes.md")).toEqual([{ text: "new notes\n", source: "external" }]);
   });
 
+  test("AC-7.3: each snapshot is announced once written, so open editors can update", async () => {
+    const announced: string[] = [];
+    const storedWhenAnnounced: Promise<unknown>[] = [];
+    const { recorder: r, scheduler } = recorder({
+      recorded: (path) => {
+        announced.push(path);
+        storedWhenAnnounced.push(sources("a.py"));
+      },
+    });
+    await writeFile(file("a.py"), "a\n");
+    r.saved(file("a.py"));
+    await r.idle();
+    await writeFile(file("a.py"), "agent\n");
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+    await writeFile(file("secret.log"), "ignored\n");
+    r.changed(file("secret.log"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(announced).toEqual([file("a.py"), file("a.py")]);
+    expect(await Promise.all(storedWhenAnnounced)).toEqual([
+      [{ text: "a\n", source: "you" }],
+      [
+        { text: "a\n", source: "you" },
+        { text: "agent\n", source: "external" },
+      ],
+    ]);
+  });
+
   test("AC-7.2: the disk change caused by an editor save matches its hash and is not External", async () => {
     // Typing goes on after the save: the save's own write must not snapshot that text.
     const { recorder: r, scheduler } = recorder({ unsaved: () => "saved\nstill typing\n" });

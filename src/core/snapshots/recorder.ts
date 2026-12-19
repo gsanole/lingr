@@ -21,6 +21,8 @@ export interface RecorderOptions {
   schedule?: (action: () => void, ms: number) => () => void;
   /** The editor's text for a file with unsaved edits; undefined when it has none (AC-7.4). */
   unsaved?: (file: string) => string | undefined;
+  /** Told each time a file's snapshots were written, with its absolute path. */
+  recorded?: (file: string) => void;
   /** Receives errors, which never stop later events from being recorded. */
   report?: (error: unknown) => void;
 }
@@ -57,6 +59,7 @@ export class Recorder {
       if (!eligible.ok) return;
       this.#saved.set(eligible.path, sha256(eligible.content));
       await this.#write(eligible.path, eligible.content, "you");
+      this.#options.recorded?.(resolve(this.#options.workspace.root, file));
     });
   }
 
@@ -92,6 +95,7 @@ export class Recorder {
       if (contentProblem(bytes) === undefined) await this.#write(eligible.path, bytes, "you");
     }
     await this.#write(eligible.path, eligible.content, "external");
+    this.#options.recorded?.(file);
   }
 
   #write(path: string, content: Uint8Array, source: Source): Promise<void> {
