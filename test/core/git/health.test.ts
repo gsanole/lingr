@@ -15,11 +15,12 @@ function fakeGit() {
   return { git, broken, calls };
 }
 
-function health() {
+function health(now: () => number = () => 0) {
   const fake = fakeGit();
   const failures: unknown[] = [];
   let recoveries = 0;
   const h = new GitHealth({
+    now,
     git: fake.git,
     failed: (error) => failures.push(error),
     recovered: () => {
@@ -38,8 +39,39 @@ describe("FR-13 Edge cases: git missing or failing", () => {
     expect(failures).toEqual([]);
   });
 
+  test("AC-13.4: ordinary git errors start at most one check every 5 seconds", async () => {
+    let clock = 0;
+    const { h, fake } = health(() => clock);
+    const probes = (): number =>
+      fake.calls.filter((c) => c.join(" ") === "rev-parse --git-dir").length;
+    for (let i = 0; i < 5; i += 1) {
+      await expect(h.git(["show", `HEAD:new-${String(i)}.py`])).rejects.toThrow();
+      await h.settled();
+    }
+    expect(probes()).toBe(1);
+    clock = 5_000;
+    await expect(h.git(["show", "HEAD:later.py"])).rejects.toThrow();
+    await h.settled();
+    expect(probes()).toBe(2);
+  });
+
+  test("AC-13.4: a missing git is noticed at once, without waiting for the next check", async () => {
+    let clock = 0;
+    const { h, fake, failures } = health(() => clock);
+    await expect(h.git(["show", "HEAD:new.py"])).rejects.toThrow();
+    await h.settled();
+    fake.broken.now = true;
+    fake.broken.error = Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" });
+    clock = 1_000;
+    await expect(h.git(["rev-parse", "HEAD"])).rejects.toThrow();
+    await h.settled();
+    expect(h.ok).toBe(false);
+    expect(failures).toHaveLength(1);
+  });
+
   test("AC-13.4: when git stops working, the failure is reported once", async () => {
-    const { h, fake, failures } = health();
+    let clock = 0;
+    const { h, fake, failures } = health(() => (clock += 10_000));
     fake.broken.now = true;
     await expect(h.git(["rev-parse", "HEAD"])).rejects.toThrow();
     await expect(h.git(["ls-files"])).rejects.toThrow();
