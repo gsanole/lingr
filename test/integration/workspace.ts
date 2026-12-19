@@ -21,6 +21,16 @@ export function workspaceRoot(): string {
 
 export const inWorkspace = (path: string): string => join(workspaceRoot(), ...path.split("/"));
 
+/** The root of the workspace folder named `name`: repo, plain (no git) or broken (AC-13.4). */
+export function folderRoot(name: "repo" | "plain" | "broken"): string {
+  const folder = vscode.workspace.workspaceFolders?.find((f) => f.name === name);
+  assert.ok(folder, `the integration workspace has a folder named ${name}`);
+  return folder.uri.fsPath;
+}
+
+export const inFolder = (name: "repo" | "plain" | "broken", path: string): string =>
+  join(folderRoot(name), ...path.split("/"));
+
 /** Waits until `condition` holds, checking every 50 ms. */
 export async function until(condition: () => Promise<boolean>, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -36,8 +46,11 @@ export const sleep = (ms: number): Promise<void> =>
   });
 
 /** The snapshots Lingr has stored for a workspace-relative path. */
-export function history(path: string): Promise<StoredSnapshot[]> {
-  return new SnapshotStore(workspaceRoot()).history(path);
+export function history(
+  path: string,
+  folder: "repo" | "plain" | "broken" = "repo",
+): Promise<StoredSnapshot[]> {
+  return new SnapshotStore(folderRoot(folder)).history(path);
 }
 
 /** Waits until the last snapshot of `path` has this text and source. */
@@ -73,7 +86,12 @@ export async function untilWatcherLive(): Promise<void> {
 }
 
 export async function open(path: string): Promise<vscode.TextEditor> {
-  const document = await vscode.workspace.openTextDocument(inWorkspace(path));
+  return openFile(inWorkspace(path));
+}
+
+/** Opens a file by its absolute path. */
+export async function openFile(file: string): Promise<vscode.TextEditor> {
+  const document = await vscode.workspace.openTextDocument(file);
   return vscode.window.showTextDocument(document);
 }
 
@@ -188,6 +206,9 @@ export async function resetSettings(): Promise<void> {
     "theme",
     "dayStart",
     "nightStart",
+    "colors.incoming",
+    "colors.beingRemoved",
+    "colors.ghost",
   ]) {
     await setSetting("lingr", key, undefined);
   }

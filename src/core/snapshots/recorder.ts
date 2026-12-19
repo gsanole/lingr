@@ -5,6 +5,7 @@
 // the hash is known before the disk is read. A file seen for the first time starts from its
 // git HEAD version.
 import { createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { contentProblem, readEligible, type Workspace } from "../eligibility";
 import type { Source } from "../model";
@@ -30,11 +31,23 @@ export interface RecorderOptions {
   active?: () => boolean;
   /** Told each time a disk change was snapshotted, with the file's absolute path. */
   recorded?: (file: string) => void;
+  /**
+   * When the file was last written, in the clock of `now`; undefined if unknown. A batch that
+   * is due while the file was written less than 300 ms ago waits on: the watcher reports
+   * writes late when the extension host is busy, so its events alone do not prove quiet.
+   */
+  modified?: (file: string) => Promise<number | undefined>;
   /** Receives errors, which never stop later events from being recorded. */
   report?: (error: unknown) => void;
 }
 
 const sha256 = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
+
+const lastWritten = (file: string): Promise<number | undefined> =>
+  stat(file).then(
+    (info) => info.mtimeMs,
+    () => undefined,
+  );
 
 const realTimer = (action: () => void, ms: number): (() => void) => {
   const timer = setTimeout(action, ms);
@@ -88,13 +101,7 @@ export class Recorder {
     const absolute = this.#absolute(file);
     const first = relative(resolve(this.#options.workspace.root), absolute).split(sep)[0] ?? "";
     if (UNWATCHED.has(first.toLowerCase())) return;
-    this.#batches.get(absolute)?.();
-    const schedule = this.#options.schedule ?? realTimer;
-    const cancel = schedule(() => {
-      this.#batches.delete(absolute);
-      void this.#enqueue(() => this.#external(absolute));
-    }, BATCH_MS);
-    this.#batches.set(absolute, cancel);
+    this.#batch(absolute, BATCH_MS);
   }
 
   /** Resolves once every event received so far, apart from pending batches, is recorded. */
@@ -111,6 +118,13 @@ export class Recorder {
       return;
     }
     this.#saving.delete(file);
+    const written = await (this.#options.modified ?? lastWritten)(file);
+    const quiet = written === undefined ? BATCH_MS : this.#now() - written;
+    if (quiet >= 0 && quiet < BATCH_MS) {
+      // A write the watcher has not reported yet: wait until the file is quiet for 300 ms.
+      if (!this.#batches.has(file)) this.#batch(file, BATCH_MS - quiet);
+      return;
+    }
     const eligible = await readEligible(this.#options.workspace, file);
     if (!eligible.ok) return;
     const hash = sha256(eligible.content);
@@ -124,6 +138,17 @@ export class Recorder {
     }
     await this.#write(eligible.path, eligible.content, "external");
     this.#options.recorded?.(file);
+  }
+
+  /** (Re)starts the batch of `file`, an absolute path, to be recorded after `ms`. */
+  #batch(file: string, ms: number): void {
+    this.#batches.get(file)?.();
+    const schedule = this.#options.schedule ?? realTimer;
+    const cancel = schedule(() => {
+      this.#batches.delete(file);
+      void this.#enqueue(() => this.#external(file));
+    }, ms);
+    this.#batches.set(file, cancel);
   }
 
   #active(): boolean {

@@ -1,10 +1,11 @@
 // The only place paths are accepted (coding rules, T-5). A file is read only after its path
 // passes every rule: inside the workspace after symlinks are resolved, not Lingr's or git's
 // own files, not a blocklisted secret (S-3), not excluded (S-4) and not ignored by git (S-2).
-// Its content is then checked for size and binary data (S-5).
+// Its content is then checked for size and binary data (S-5) and its line count (AC-13.3).
 import { type FileHandle, open, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Git } from "./git/runner";
+import { BINARY_SCAN, lineCount, MAX_LINES } from "./limits";
 
 /** S-5: files over 1 MB are never snapshotted. MB is read as 1,000,000 bytes. */
 export const MAX_FILE_BYTES = 1_000_000;
@@ -27,9 +28,6 @@ export const SECRET_PATTERNS = [
 /** Folders that hold Lingr's and git's own files. */
 const INTERNAL = new Set([".lingr", ".git"]);
 
-/** Bytes scanned for a NUL byte, the same heuristic git uses to call a file binary. */
-const BINARY_SCAN_BYTES = 8000;
-
 export type Repository = { kind: "git"; git: Git } | { kind: "none" };
 
 export interface Workspace {
@@ -49,7 +47,8 @@ export type Ineligible =
   | "git-failed"
   | "unreadable"
   | "too-large"
-  | "binary";
+  | "binary"
+  | "too-long";
 
 export type Eligibility =
   | { ok: true; /** Workspace-relative, `/`-separated. */ path: string; content: Buffer }
@@ -105,10 +104,16 @@ export async function readEligible(workspace: Workspace, file: string): Promise<
   }
 }
 
-/** S-5 for content of any origin, such as unsaved editor text (AC-7.4). */
-export function contentProblem(content: Uint8Array): "too-large" | "binary" | undefined {
+/**
+ * S-5 for content of any origin, such as unsaved editor text (AC-7.4); also files over
+ * 10,000 lines, which Lingr skips (AC-13.3).
+ */
+export function contentProblem(
+  content: Uint8Array,
+): "too-large" | "binary" | "too-long" | undefined {
   if (content.length > MAX_FILE_BYTES) return "too-large";
-  if (content.subarray(0, BINARY_SCAN_BYTES).includes(0)) return "binary";
+  if (content.subarray(0, BINARY_SCAN).includes(0)) return "binary";
+  if (lineCount(content) > MAX_LINES) return "too-long";
   return undefined;
 }
 

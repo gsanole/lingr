@@ -63,8 +63,11 @@ suite("FR-9 Lingr view", () => {
 
     await setTextAndSave(source, "one\nfour\nfive\n");
 
-    const lines = await untilViewText(view, (l) => l.length === 7 && l[5] === "extra");
-    assert.deepEqual(lines, [headerText(LOOKBACK), "one", "three", "two", "four", "extra", "five"]);
+    // Until VS Code reports the commit, HEAD may still be the old one, with two and three both
+    // being removed: wait for the view to settle on the new HEAD.
+    const expected = [headerText(LOOKBACK), "one", "three", "two", "four", "extra", "five"];
+    const lines = await untilViewText(view, (l) => l.join("\n") === expected.join("\n"));
+    assert.deepEqual(lines, expected);
     assert.deepEqual(lingr.viewLines(view.document.uri), [
       { kind: "header" },
       { kind: "real" },

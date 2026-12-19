@@ -1,7 +1,8 @@
 // All ghosts of one file: session ghosts from its stored snapshots (FR-3) and commit ghosts
 // from git (FR-4), combined so a removal both saved and committed shows once (AC-3.4).
 import type { CommitReader } from "../git/reader";
-import { readCommitGhosts, readHead } from "../git/reader";
+import { readHead } from "../git/head";
+import { readCommitGhosts } from "../git/reader";
 import type { Git } from "../git/runner";
 import type { Ghost } from "../model";
 import type { SnapshotStore } from "../snapshots/store";
@@ -28,17 +29,24 @@ export interface FileGhostRequest {
 
 export async function fileGhosts(request: FileGhostRequest): Promise<Ghost[]> {
   const { store, commits, path, current, now } = request;
-  const snapshots: Snapshot[] = (await store.history(path)).map(({ text, time, source }) => ({
+  // Git and the snapshot store are read at the same time: after a commit, the git reads are
+  // what keeps the file's highlights waiting (AC-1.2).
+  const [fromCommits, history] = await Promise.all([
+    commitGhostsOf(request, commits),
+    store.history(path),
+  ]);
+  const snapshots: Snapshot[] = history.map(({ text, time, source }) => ({
     text,
     time,
-    // A baseline always starts the history, so it never removes a line or labels a ghost.
-    source: source === "baseline" ? "external" : source,
+    // Only a save is "you". A baseline always starts the history, so it never removes a line
+    // or labels a ghost; it reads as "external" like any other version Lingr did not save.
+    source: source === "you" ? "you" : "external",
   }));
   const session = sessionGhosts(snapshots, current, {
     now,
     lookbackMinutes: request.sessionLookbackMinutes,
   });
-  return combineGhosts(await commitGhostsOf(request, commits), session, current);
+  return combineGhosts(fromCommits, session, current);
 }
 
 async function commitGhostsOf(

@@ -1,8 +1,10 @@
 // Commit reader (FR-4): the last N commits that touched a file, each read once and cached.
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { normalizeLine } from "../diff/diff";
 import { commitGhosts, type CommitVersion } from "../ghosts/commits";
+import { BINARY_SCAN } from "../limits";
 import type { CommitInfo, Ghost } from "../model";
 import type { Git } from "./runner";
 
@@ -15,35 +17,50 @@ export interface CommitChange {
   after: string[];
 }
 
-/** More context lines than any file Lingr reads, so a diff holds both whole versions. */
-const FULL_CONTEXT = "-U1000000";
-
-/** The commit HEAD points at. */
-export async function readHead(git: Git): Promise<string> {
-  return (await git(["rev-parse", "--verify", "HEAD"])).trim();
-}
-
 /**
- * Reads the last N commits that touched a file (P-4, P-5). Each commit's content is read once
- * and cached; a listing is cached per HEAD and file, so a save with HEAD unchanged runs no git
- * at all. Only the look-back's number of commits is ever listed or read.
+ * Reads the last N commits that touched a file (P-4, P-5). One `git log` lists them with
+ * their metadata and the IDs of the file's version before and after each; each version is
+ * then read once by ID and cached, so commits that share a version share the read. A listing
+ * is cached per HEAD and file, so a save with HEAD unchanged runs no git at all. Only the
+ * look-back's number of commits is ever listed or read.
+ *
+ * After a commit, the only git process is the listing: the version before it was read
+ * already, and the version after it is usually the text in the editor, which is matched by
+ * its ID instead of being read again (AC-1.2).
  */
 export class CommitReader {
   readonly #git: Git;
   /** Listings per HEAD and path, newest first; `complete` when git had no more commits. */
   readonly #listings = new Map<string, { commits: ListedCommit[]; complete: boolean }>();
-  /** Commit contents per hash and paths. */
-  readonly #changes = new Map<string, Promise<CommitChange>>();
+  /** The file's lines in each version read, by version ID (or commit and path). */
+  readonly #versions = new Map<string, Promise<string[]>>();
 
   constructor(git: Git) {
     this.#git = git;
   }
 
-  /** The last `count` commits that touched `path` up to `head`, oldest first. */
-  async recentChanges(path: string, head: string, count: number): Promise<CommitChange[]> {
+  /**
+   * The last `count` commits that touched `path` up to `head`, oldest first. `known` texts,
+   * such as the editor's, stand in for any version they are (matched by ID), unread.
+   */
+  async recentChanges(
+    path: string,
+    head: string,
+    count: number,
+    known: readonly string[] = [],
+  ): Promise<CommitChange[]> {
     if (count <= 0) return [];
     const listed = await this.#listing(path, head, count);
-    return Promise.all(listed.reverse().map((commit) => this.#change(commit)));
+    const candidates = knownVersions(known);
+    return Promise.all(
+      listed.reverse().map(async ({ commit, before, after }) => {
+        const [beforeLines, afterLines] = await Promise.all([
+          this.#version(before, candidates),
+          this.#version(after, candidates),
+        ]);
+        return { commit, before: beforeLines, after: afterLines };
+      }),
+    );
   }
 
   async #listing(path: string, head: string, count: number): Promise<ListedCommit[]> {
@@ -57,21 +74,27 @@ export class CommitReader {
     return cached.commits.slice(0, count);
   }
 
-  #change({ hash, paths }: ListedCommit): Promise<CommitChange> {
-    const key = [hash, ...paths].join("\0");
-    let change = this.#changes.get(key);
-    if (change === undefined) {
-      change = this.#read(hash, paths);
-      this.#changes.set(key, change);
+  /** The file's lines in one version, read once; a failed read is not kept. */
+  #version(version: Version, known: KnownVersions): Promise<string[]> {
+    if (version.kind === "none") return Promise.resolve([]);
+    const key = version.kind === "id" ? version.id : `${version.commit}:${version.path}`;
+    let lines = this.#versions.get(key);
+    if (lines === undefined) {
+      const text = version.kind === "id" ? known(version.id) : undefined;
+      lines =
+        text !== undefined
+          ? Promise.resolve(textLines(text))
+          : this.#git(["cat-file", "blob", key]).then(textLines);
+      this.#versions.set(key, lines);
       // A failed read is not kept, so the next request tries again.
-      change.catch(() => this.#changes.delete(key));
+      lines.catch(() => this.#versions.delete(key));
     }
-    return change;
+    return lines;
   }
 
   /**
-   * Lists the commits, newest first, with the file's path in each: one path, or the old and
-   * the new path for a rename (AC-4.4).
+   * Lists the commits, newest first. The raw entry gives the file's path (two for a rename,
+   * AC-4.4); the zero-context patch gives full version IDs, and only its header is used.
    */
   async #list(path: string, head: string, count: number): Promise<ListedCommit[]> {
     const out = await this.#git([
@@ -79,85 +102,103 @@ export class CommitReader {
       "--follow",
       "--no-merges",
       "--no-show-signature",
+      "--no-ext-diff",
+      "--no-textconv",
       "-M",
-      "--name-status",
+      "--raw",
       "-z",
-      "--format=%x1e%H",
+      "-p",
+      "-U0",
+      "--full-index",
+      "--format=%x1e%H%x00%h%x00%an%x00%at%x00%B%x00",
       `-n${String(count)}`,
       head,
       "--",
       path,
     ]);
-    // Each record: hash NUL, newline, status NUL, then one or two paths, each NUL-terminated.
-    return out
-      .split("\x1e")
-      .slice(1)
-      .map((record) => {
-        const [hash = "", , ...paths] = record.split("\0");
-        return { hash, paths: paths.filter((p) => p !== "") };
-      });
-  }
-
-  async #read(hash: string, paths: readonly string[]): Promise<CommitChange> {
-    const out = await this.#git([
-      "show",
-      "--no-renames",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--no-show-signature",
-      "--diff-algorithm=myers",
-      FULL_CONTEXT,
-      "--format=%H%x00%h%x00%an%x00%at%x00%B%x00",
-      hash,
-      "--",
-      ...paths,
-    ]);
-    const fields = out.split("\0");
-    const [full = "", short = "", author = "", seconds = "0", message = ""] = fields;
-    const patch = fields.slice(5).join("\0");
-    const commit: CommitInfo = {
-      hash: full,
-      shortHash: short,
-      author,
-      date: Number(seconds) * 1000,
-      message: message.trimEnd(),
-    };
-    return { commit, ...parsePatch(patch) };
+    // A record starts with the separator, a full hash and NUL. Patch text has no NUL (git
+    // shows no patch for binary files), so a separator inside a changed line never matches.
+    return out.split(RECORD_START).slice(1).map(parseRecord);
   }
 }
 
 interface ListedCommit {
-  hash: string;
-  paths: string[];
+  commit: CommitInfo;
+  before: Version;
+  after: Version;
 }
 
-/**
- * The file's lines before and after, from a full-context patch. With renames off, a rename is
- * a deleted old path (all "-") and a new path (all "+"), so it parses the same way.
- */
-function parsePatch(patch: string): { before: string[]; after: string[] } {
-  const before: string[] = [];
-  const after: string[] = [];
-  let inHunk = false;
-  for (const raw of patch.split("\n")) {
-    // A new file section starts with headers ("--- a/x", "+++ b/x") that are not content.
-    if (raw.startsWith("diff --git ")) {
-      inHunk = false;
-      continue;
-    }
-    if (raw.startsWith("@@")) {
-      inHunk = true;
-      continue;
-    }
-    if (!inHunk) continue;
-    const text = raw.slice(1).replace(/\r$/, "");
-    if (raw.startsWith(" ")) {
-      before.push(text);
-      after.push(text);
-    } else if (raw.startsWith("-")) before.push(text);
-    else if (raw.startsWith("+")) after.push(text);
+/** A version of the file: none, a blob ID, or (when git gave no ID) a commit and path. */
+type Version =
+  { kind: "none" } | { kind: "id"; id: string } | { kind: "path"; commit: string; path: string };
+
+const NONE: Version = { kind: "none" };
+/** The record separator (U+001E) the format starts each commit with, before its hash. */
+const RECORD_START = new RegExp(`${String.fromCharCode(0x1e)}(?=[0-9a-f]+\\0)`);
+/** A raw entry: modes, abbreviated IDs, status letter and score, then one or two paths. */
+const RAW_ENTRY = /^\n?:\d{6} \d{6} [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/;
+const INDEX_LINE = /^index ([0-9a-f]+)\.\.([0-9a-f]+)/m;
+
+function parseRecord(record: string): ListedCommit {
+  const fields = record.split("\0");
+  const [hash = "", short = "", author = "", seconds = "0", message = ""] = fields;
+  const commit: CommitInfo = {
+    hash,
+    shortHash: short,
+    author,
+    date: Number(seconds) * 1000,
+    message: message.trimEnd(),
+  };
+  // After the format: an empty field, the raw entry and its paths, then the patch.
+  const entry = fields.findIndex((field, i) => i >= 5 && RAW_ENTRY.test(field));
+  if (entry === -1) throw new Error(`git log listed commit ${hash} without the file's change`);
+  const status = RAW_ENTRY.exec(fields[entry] ?? "")?.[1];
+  const pathCount = status === "R" || status === "C" ? 2 : 1;
+  const newPath = fields[entry + pathCount] ?? "";
+  const patch = fields.slice(entry + pathCount + 1).join("\0");
+  const ids = INDEX_LINE.exec(patch);
+  if (ids === null) {
+    // No content change (a pure rename or a mode change): before and after are the same.
+    const same: Version = { kind: "path", commit: hash, path: newPath };
+    return { commit, before: same, after: same };
   }
-  return { before, after };
+  return { commit, before: versionOf(ids[1] ?? ""), after: versionOf(ids[2] ?? "") };
+}
+
+/** An all-zero ID means the file did not exist on that side. */
+const versionOf = (id: string): Version => (/^0+$/.test(id) ? NONE : { kind: "id", id });
+
+/** The file's lines, as a full-context patch lists them: no line endings, none for binary. */
+function textLines(text: string): string[] {
+  if (text.slice(0, BINARY_SCAN).includes("\u0000")) return [];
+  const lines = text.split("\n").map((line) => line.replace(/\r$/, ""));
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
+type KnownVersions = (id: string) => string | undefined;
+
+/**
+ * Matches a version ID against known texts, as stored by git (as is, or with Windows line
+ * endings made plain). Both SHA-1 and SHA-256 IDs are computed, so the repository's hash
+ * format never has to be guessed (AC-4.5).
+ */
+function knownVersions(known: readonly string[]): KnownVersions {
+  if (known.length === 0) return () => undefined;
+  let ids: Map<string, string> | undefined;
+  return (id) => {
+    ids ??= new Map(
+      [...new Set(known.flatMap((text) => [text, text.replace(/\r\n/g, "\n")]))].flatMap((text) => {
+        const bytes = Buffer.from(text, "utf8");
+        const header = `blob ${String(bytes.length)}\0`;
+        return ["sha1", "sha256"].map(
+          (algorithm) =>
+            [createHash(algorithm).update(header).update(bytes).digest("hex"), text] as const,
+        );
+      }),
+    );
+    return ids.get(id);
+  };
 }
 
 export interface CommitGhostRequest {
@@ -180,7 +221,7 @@ export async function readCommitGhosts(
   reader: Pick<CommitReader, "recentChanges">,
   { path, head, current, lookback }: CommitGhostRequest,
 ): Promise<Ghost[]> {
-  const changes = await reader.recentChanges(path, head, lookback);
+  const changes = await reader.recentChanges(path, head, lookback, [current]);
   const versions: CommitVersion[] = [];
   let previous: string[] | undefined;
   for (const change of changes) {

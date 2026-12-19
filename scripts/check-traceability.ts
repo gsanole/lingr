@@ -44,7 +44,8 @@ export interface SourceFile {
 }
 
 const REQUIRED_PREFIXES = ["AC", "P", "S", "C", "Q"];
-const KNOWN_ONLY_PREFIXES = ["T"];
+// Test design (T-n) and decisions (D-n) may be named by tests but need none.
+const KNOWN_ONLY_PREFIXES = ["T", "D"];
 const ID_IN_BULLET = /^- \*\*([A-Z]+-\d+(?:\.\d+)?)\*\*/;
 const ID_IN_TABLE_ROW = /^\|\s*([A-Z]+-\d+(?:\.\d+)?)\s*\|/;
 const ID_AT_NAME_START = /^([A-Z]+-\d+(?:\.\d+)?): /;
@@ -210,7 +211,7 @@ export function formatReport(report: Report): string {
   return lines.join("\n");
 }
 
-function findTestFiles(root: string): SourceFile[] {
+export function findTestFiles(root: string): SourceFile[] {
   return readdirSync(join(root, "test"), { recursive: true, encoding: "utf8" })
     .map((relativePath) => relativePath.split("\\").join("/"))
     .filter((relativePath) => relativePath.endsWith(".test.ts"))

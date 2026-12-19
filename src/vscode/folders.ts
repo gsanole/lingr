@@ -2,8 +2,10 @@
 // and a cached HEAD that is read again only when git's own files change.
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import * as vscode from "vscode";
-import { gitKnows, type Workspace } from "../core/eligibility";
-import { CommitReader, headVersion, insideGitRepository, readHead } from "../core/git/reader";
+import { gitKnows, type Repository, type Workspace } from "../core/eligibility";
+import { GitHealth } from "../core/git/health";
+import { gitDirs, readHead, type GitDirs } from "../core/git/head";
+import { CommitReader, headVersion, insideGitRepository } from "../core/git/reader";
 import { type Git, gitRunner, resolveGitPath } from "../core/git/runner";
 import { Recorder } from "../core/snapshots/recorder";
 import { SnapshotStore } from "../core/snapshots/store";
@@ -21,33 +23,44 @@ const GIT_SETTLE_MS = 50;
 export class Folder implements vscode.Disposable {
   readonly root: string;
   readonly git: Git;
-  readonly inRepository: boolean;
+  /** Whether the folder is inside a git repository, whether or not git works there. */
+  readonly repository: boolean;
+  /** AC-13.4: whether git works here; while it fails, Lingr shows session ghosts only. */
+  readonly health: GitHealth;
   readonly store: SnapshotStore;
   readonly reader: CommitReader;
   readonly recorder: Recorder;
+  /** Git's folders, once read; HEAD is read from their files when it can be (AC-1.2). */
+  dirs: GitDirs | undefined;
   #head: Promise<string | undefined> | undefined;
   readonly #headTexts = new Map<string, Promise<string | undefined>>();
   readonly #disposables: vscode.Disposable[] = [];
 
   constructor(options: {
     root: string;
-    git: Git;
-    inRepository: boolean;
+    health: GitHealth;
+    repository: boolean;
     store: SnapshotStore;
     recorder: (folder: Folder) => Recorder;
   }) {
     this.root = options.root;
-    this.git = options.git;
-    this.inRepository = options.inRepository;
+    this.health = options.health;
+    this.git = options.health.git;
+    this.repository = options.repository;
     this.store = options.store;
-    this.reader = new CommitReader(options.git);
+    this.reader = new CommitReader(this.git);
     this.recorder = options.recorder(this);
+  }
+
+  /** Git features are on: inside a repository where git works (AC-13.1, AC-13.4). */
+  get inRepository(): boolean {
+    return this.repository && this.health.ok;
   }
 
   /** The commit HEAD points at, cached until git's state changes; undefined before a commit. */
   head(): Promise<string | undefined> {
     if (!this.inRepository) return Promise.resolve(undefined);
-    this.#head ??= readHead(this.git).catch(() => undefined);
+    this.#head ??= readHead(this.git, this.dirs).catch(() => undefined);
     return this.#head;
   }
 
@@ -69,9 +82,10 @@ export class Folder implements vscode.Disposable {
     return this.inRepository ? gitKnows(this.git, path) : Promise.resolve(false);
   }
 
-  /** Git's state changed: HEAD is read again on next use. */
+  /** Git's state changed, or git stopped or started working: HEAD is read again on next use. */
   gitChanged(): void {
     this.#head = undefined;
+    this.#headTexts.clear();
   }
 
   /** `file` relative to the folder with `/` separators, or undefined when outside it. */
@@ -99,6 +113,9 @@ export interface FoldersOptions {
   recorded: (file: string) => void;
   /** Git's state changed in a folder: a commit, checkout or staging. */
   gitChanged: (folder: Folder) => void;
+  /** AC-13.4: git stopped working in a folder (`error` is what failed), or works again. */
+  gitFailed: (folder: Folder, error: unknown) => void;
+  gitRecovered: (folder: Folder) => void;
   /** The current `lingr.exclude` for a folder (S-4). */
   exclude: (folder: vscode.Uri) => string[];
   report: (error: unknown) => void;
@@ -144,13 +161,31 @@ export class Folders implements vscode.Disposable {
   }
 
   async #create(workspaceFolder: vscode.WorkspaceFolder): Promise<Folder> {
-    const { enabled, recorded, gitChanged, exclude, report } = this.#options;
+    const { enabled, recorded, gitChanged, gitFailed, gitRecovered, exclude, report } =
+      this.#options;
     const root = workspaceFolder.uri.fsPath;
-    const git = gitRunner({ gitPath: () => resolveGitPath(gitExtensionPath()), cwd: root });
-    const inRepository = await insideGitRepository(root);
+    const repository = await insideGitRepository(root);
+    // The folder, once made: git's health is watched from its first command on.
+    const made: { folder?: Folder } = {};
+    const health = new GitHealth({
+      git: gitRunner({ gitPath: () => resolveGitPath(gitExtensionPath()), cwd: root }),
+      failed: (error) => {
+        if (made.folder === undefined) return;
+        made.folder.gitChanged();
+        gitFailed(made.folder, error);
+      },
+      recovered: () => {
+        if (made.folder === undefined) return;
+        made.folder.gitChanged();
+        gitRecovered(made.folder);
+      },
+    });
     const workspace: Workspace = {
       root,
-      repository: inRepository ? { kind: "git", git } : { kind: "none" },
+      // While git fails, files are snapshotted as in a folder outside git (AC-13.4).
+      get repository(): Repository {
+        return repository && health.ok ? { kind: "git", git: health.git } : { kind: "none" };
+      },
       get exclude() {
         return exclude(workspaceFolder.uri);
       },
@@ -160,24 +195,27 @@ export class Folders implements vscode.Disposable {
     void store.prune({ now: Date.now() }).catch(report);
     const folder = new Folder({
       root,
-      git,
-      inRepository,
+      health,
+      repository,
       store,
       recorder: (self) =>
         new Recorder({
           store,
           workspace,
-          baseline: (path) => (inRepository ? self.headText(path) : Promise.resolve(undefined)),
+          baseline: (path) => self.headText(path),
           unsaved: unsavedText,
           active: enabled,
           recorded,
           report,
         }),
     });
-    if (inRepository) {
+    made.folder = folder;
+    if (repository) {
       await watchGit(
         folder,
         () => {
+          // A change in git's files may be git working again (AC-13.4).
+          if (!health.ok) void health.check();
           gitChanged(folder);
         },
         report,
@@ -201,21 +239,15 @@ export class Folders implements vscode.Disposable {
 
 /** Watches git's own state files, wherever the repository keeps them. */
 async function watchGit(folder: Folder, changed: () => void, report: (e: unknown) => void) {
-  let dirs: string[];
   try {
-    const out = await folder.git(["rev-parse", "--absolute-git-dir", "--git-common-dir"]);
-    dirs = [
-      ...new Set(
-        out
-          .split(/\r?\n/)
-          .filter(Boolean)
-          .map((dir) => resolve(folder.root, dir)),
-      ),
-    ];
+    folder.dirs = await gitDirs(folder.git, folder.root);
   } catch (error) {
     report(error);
     return;
   }
+  // Only once git's folders are known can a change in them be seen: HEAD may have moved.
+  folder.gitChanged();
+  const dirs = [...new Set([folder.dirs.gitDir, folder.dirs.commonDir])];
   let timer: ReturnType<typeof setTimeout> | undefined;
   const settle = (): void => {
     clearTimeout(timer);

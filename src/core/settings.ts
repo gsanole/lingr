@@ -1,4 +1,5 @@
-// Lingr's settings, read and checked (FR-6, FR-10, FR-11, S-4).
+// Lingr's settings, read and checked (FR-6, FR-10, FR-11, S-4, D-7).
+import type { ColorOverrides } from "./palette";
 
 export type Theme = "auto" | "light" | "dark" | "time";
 
@@ -16,6 +17,8 @@ export interface Settings {
   nightStart: number;
   /** `lingr.exclude` (S-4). */
   exclude: string[];
+  /** `lingr.colors.incoming`, `lingr.colors.beingRemoved`, `lingr.colors.ghost` (D-7). */
+  colors: ColorOverrides;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -26,7 +29,19 @@ export const DEFAULT_SETTINGS: Settings = {
   dayStart: 7 * 60,
   nightStart: 19 * 60,
   exclude: [],
+  colors: {},
 };
+
+/** D-7: each `lingr.colors.*` key and the palette color it replaces. */
+export const COLOR_KEYS = {
+  "colors.incoming": "incoming",
+  "colors.beingRemoved": "removing",
+  "colors.ghost": "ghost",
+} as const;
+
+type ColorKey = keyof typeof COLOR_KEYS;
+
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
 const RANGES = {
   sessionLookbackMinutes: { min: 0, max: 1440 },
@@ -39,6 +54,8 @@ export interface ReadSettings {
   settings: Settings;
   /** The look-back settings whose value was outside its range and was clamped. */
   clamped: (keyof typeof RANGES)[];
+  /** The `lingr.colors.*` settings set to something other than a #RRGGBB color (D-7). */
+  invalidColors: ColorKey[];
 }
 
 /** Reads the settings through `get` (the value of `lingr.<key>`), checking each value. */
@@ -64,8 +81,20 @@ export function readSettings(get: (key: string) => unknown): ReadSettings {
     exclude: Array.isArray(exclude)
       ? exclude.filter((p): p is string => typeof p === "string")
       : [],
+    colors: {},
   };
-  return { settings, clamped };
+  const invalidColors: ColorKey[] = [];
+  for (const key of Object.keys(COLOR_KEYS) as ColorKey[]) {
+    const value = get(key);
+    // Unset, or set to the empty default: the palette's own color.
+    if (value === undefined || value === null || value === "") continue;
+    if (typeof value === "string" && HEX_COLOR.test(value)) {
+      settings.colors[COLOR_KEYS[key]] = value;
+    } else {
+      invalidColors.push(key);
+    }
+  }
+  return { settings, clamped, invalidColors };
 }
 
 /** `HH:MM` as minutes after midnight; undefined when it is not a time of day. */

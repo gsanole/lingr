@@ -19,15 +19,16 @@ const requirementsMd = [
   "- **C-1** Uses only the stable API.",
   "- **Q-1** Test-first.",
   "| T-3 | Traceability | AC ID at the start of every test name | detail |",
+  "| D-7 | Palette | Blue / orange / purple | overridable |",
 ].join("\n");
 
 const file = (path: string, source: string) => ({ path, source });
 
 describe("parseRequirementIds", () => {
-  test("T-3: reads AC, P, S, C and Q IDs as required and T IDs as known", () => {
+  test("T-3: reads AC, P, S, C and Q IDs as required, and T and D IDs as known", () => {
     const ids = parseRequirementIds(requirementsMd);
     expect(ids.required).toEqual(["AC-1.1", "AC-1.2", "P-1", "S-1", "C-1", "Q-1"]);
-    expect(ids.known).toEqual([...ids.required, "T-3"]);
+    expect(ids.known).toEqual([...ids.required, "T-3", "D-7"]);
   });
 
   test("T-3: finds every ID in docs/requirements.md", () => {
@@ -40,6 +41,7 @@ describe("parseRequirementIds", () => {
     expect(count("C-")).toBe(6);
     expect(count("Q-")).toBe(5);
     expect(known.filter((id) => id.startsWith("T-"))).toHaveLength(7);
+    expect(known.filter((id) => id.startsWith("D-"))).toHaveLength(8);
   });
 });
 

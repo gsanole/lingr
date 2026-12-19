@@ -111,6 +111,43 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("a.py")).toEqual([{ text: "three\n", source: "external" }]);
   });
 
+  test("T-7: a write the watcher has not reported yet keeps the batch open until the file is quiet for 300 ms", async () => {
+    let modified = 0;
+    const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
+    await writeFile(file("a.py"), "one\n");
+    modified = clock;
+    r.changed(file("a.py"));
+
+    // The watcher is slow: when the batch is due, a later write it has not reported is 100 ms old.
+    clock += BATCH_MS;
+    await writeFile(file("a.py"), "two\n");
+    modified = clock - 100;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+    expect(scheduler.delays).toEqual([BATCH_MS, BATCH_MS - 100]);
+
+    clock += BATCH_MS - 100;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([{ text: "two\n", source: "external" }]);
+  });
+
+  test("T-7: a file whose modified time is unknown or ahead of the clock is recorded when its batch is due", async () => {
+    for (const modified of [undefined, clock + 10_000]) {
+      const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
+      await writeFile(file("a.py"), `at ${String(modified)}\n`);
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+      expect(scheduler.delays).toEqual([BATCH_MS]);
+      expect((await sources("a.py")).at(-1)).toEqual({
+        text: `at ${String(modified)}\n`,
+        source: "external",
+      });
+    }
+  });
+
   test("T-7: each file has its own batch", async () => {
     const { recorder: r, scheduler } = recorder();
     await writeFile(file("a.py"), "new a\n");

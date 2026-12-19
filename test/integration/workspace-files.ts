@@ -33,8 +33,21 @@ export const WORKSPACE_FILES: Record<string, string> = {
   "view/readonly.py": "r1\nr2\n",
   "view/removing.py": "x\ny\nz\n",
   "view/lookback.py": "l1\nl2\nl3\n",
+  // AC-13.3: one line over the limit.
+  "edge/long.py": Array.from({ length: 10_001 }, (_, i) => `line_${String(i)} = 0\n`).join(""),
+  "edge/short.py": "s1\ns2\n",
   "perf/large.py": Array.from(
     { length: 5_000 },
     (_, i) => `line_${String(i)} = ${String(i)}\n`,
   ).join(""),
+};
+
+/** AC-13.1: files of the workspace folder that is not a git repository. */
+export const PLAIN_FILES: Record<string, string> = {
+  "plain.py": "p1\np2\np3\n",
+};
+
+/** AC-13.4: files committed in the repository whose git the tests break. */
+export const BROKEN_FILES: Record<string, string> = {
+  "broken.py": "b1\nb2\n",
 };

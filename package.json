@@ -120,6 +120,27 @@
           },
           "default": [],
           "markdownDescription": "Extra glob patterns of files never snapshotted, on top of `.gitignore` and Lingr's secrets blocklist."
+        },
+        "lingr.colors.incoming": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(#[0-9a-fA-F]{6})?$",
+          "patternErrorMessage": "A color like #6639BA, or empty for Lingr’s own.",
+          "markdownDescription": "Color for incoming lines (gutter bar and tint), as `#RRGGBB`. Empty uses Lingr’s palette (`#0969DA` light, `#58A6FF` dark). Applies to the light and dark palettes; high-contrast themes keep the editor’s own colors."
+        },
+        "lingr.colors.beingRemoved": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(#[0-9a-fA-F]{6})?$",
+          "patternErrorMessage": "A color like #6639BA, or empty for Lingr’s own.",
+          "markdownDescription": "Color for being-removed lines, as `#RRGGBB`. Empty uses Lingr’s palette (`#953800` light, `#FFA657` dark). Applies to the light and dark palettes; high-contrast themes keep the editor’s own colors."
+        },
+        "lingr.colors.ghost": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(#[0-9a-fA-F]{6})?$",
+          "patternErrorMessage": "A color like #6639BA, or empty for Lingr’s own.",
+          "markdownDescription": "Color for ghost lines, as `#RRGGBB`. Empty uses Lingr’s palette (`#6639BA` light, `#D2A8FF` dark). Applies to the light and dark palettes; high-contrast themes keep the editor’s own colors."
         }
       }
     }

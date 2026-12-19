@@ -14,6 +14,18 @@ export const PALETTES: Record<"light" | "dark", Palette> = {
   dark: { incoming: "#58A6FF", removing: "#FFA657", ghost: "#D2A8FF" },
 };
 
+/** D-7: colors the user set through `lingr.colors.*`, each replacing the palette's own. */
+export type ColorOverrides = Partial<Palette>;
+
+/** A light or dark palette with the user's overrides applied (D-7). */
+export function colorsFor(name: "light" | "dark", overrides: ColorOverrides): Palette {
+  return {
+    incoming: overrides.incoming ?? PALETTES[name].incoming,
+    removing: overrides.removing ?? PALETTES[name].removing,
+    ghost: overrides.ghost ?? PALETTES[name].ghost,
+  };
+}
+
 /** Editor backgrounds of VS Code's default light and dark themes (Light+, Dark+, Dark Modern). */
 export const REFERENCE_BACKGROUNDS: Record<"light" | "dark", string[]> = {
   light: ["#FFFFFF"],

@@ -54,6 +54,22 @@ describe("FR-3, FR-4 Ghosts of one file", () => {
     ]);
   });
 
+  test("AC-7.2: a session ghost keeps the source of the save that removed it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "a\nb\nc\nd\n", { time: NOW - 3 * MINUTE, source: "external" });
+    await store.write("a.py", "a\nc\nd\n", { time: NOW - 2 * MINUTE, source: "you" });
+    await store.write("a.py", "a\nd\n", { time: NOW - MINUTE, source: "external" });
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current: "a\nd\n" });
+
+    expect(ghosts.map(({ text, attribution }) => [text, attribution])).toEqual([
+      ["c", { kind: "session", source: "external" }],
+      ["b", { kind: "session", source: "you" }],
+    ]);
+  });
+
   test("AC-3.2: a session removal older than the look-back is not shown", async () => {
     const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
     cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -130,6 +146,40 @@ describe("P-4 Ghosts of one file: git reads", () => {
     expect(second).toEqual(first);
     expect(calls.some((args) => args[0] === "rev-parse")).toBe(false);
     expect(calls).toHaveLength(readsForFirst);
+  });
+
+  test("AC-1.2: git is asked for commit ghosts while the session history is still being read", async () => {
+    const { dir } = await repo(
+      fixture().commit("a.py", "x\ny\nz\n").commit("a.py", "x\nz\n", { message: "Drop y" }),
+    );
+    const real = gitRunner({ gitPath: "git", cwd: dir });
+    // The history is only read once git has been asked for the file's commits: reading them
+    // one after the other would never finish.
+    let asked: () => void = () => undefined;
+    const gitAsked = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const git = (args: readonly string[]) => {
+      if (args[0] === "log") asked();
+      return real(args);
+    };
+    const store = {
+      history: async () => {
+        await gitAsked;
+        return [];
+      },
+    };
+    const commits = { git, reader: new CommitReader(git) };
+
+    const ghosts = await fileGhosts({
+      ...options,
+      store,
+      commits,
+      path: "a.py",
+      current: "x\nz\n",
+    });
+
+    expect(ghosts.map((ghost) => ghost.text)).toEqual(["y"]);
   });
 
   test("P-4: a cache that knows there is no HEAD yet means no commit ghosts", async () => {

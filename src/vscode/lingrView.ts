@@ -2,7 +2,7 @@
 // file with its being-removed lines and ghosts written in place, colored by decorations.
 import * as vscode from "vscode";
 import { describeMark } from "../core/attribution/describe";
-import { PALETTES, type PaletteName } from "../core/palette";
+import { colorsFor, type PaletteName } from "../core/palette";
 import type { Settings } from "../core/settings";
 import {
   ageLabel,
@@ -12,7 +12,7 @@ import {
   type ViewDocument,
   viewLineOf,
 } from "../core/view/document";
-import { decorationType, HIGH_CONTRAST, incomingStyle } from "./decorations";
+import { decorationType, HIGH_CONTRAST, incomingStyle, type Look, sameLook } from "./decorations";
 import type { Surface } from "./surface";
 
 export const VIEW_SCHEME = "lingr";
@@ -38,18 +38,18 @@ export interface ViewStyle {
   ghost: string;
 }
 
-export function viewStyle(palette: PaletteName): ViewStyle {
-  const colors =
+export function viewStyle({ palette, colors }: Look): ViewStyle {
+  const text =
     palette === "highContrast"
       ? { removing: HIGH_CONTRAST.text, ghost: HIGH_CONTRAST.text }
-      : { removing: PALETTES[palette].removing, ghost: PALETTES[palette].ghost };
-  return { palette, ...colors, removingDecoration: "line-through" };
+      : (({ removing, ghost }) => ({ removing, ghost }))(colorsFor(palette, colors));
+  return { palette, ...text, removingDecoration: "line-through" };
 }
 
 export interface LingrViewOptions {
   surface: Surface;
   settings: () => Settings;
-  palette: () => PaletteName;
+  look: () => Look;
   /** Opens the look-back quick pick (the header line's control). */
   setLookback: () => Promise<void>;
   report: (error: unknown) => void;
@@ -93,7 +93,7 @@ export class LingrView
 
   constructor(options: LingrViewOptions) {
     this.#options = options;
-    this.#styles = new ViewStyles(options.palette());
+    this.#styles = new ViewStyles(options.look());
     this.#disposables.push(
       this.#styles,
       vscode.workspace.onDidChangeTextDocument((event) => {
@@ -177,8 +177,8 @@ export class LingrView
     }
   }
 
-  setPalette(palette: PaletteName): void {
-    if (this.#styles.setPalette(palette)) this.#paintAll();
+  setLook(look: Look): void {
+    if (this.#styles.setLook(look)) this.#paintAll();
   }
 
   get style(): ViewStyle {
@@ -328,24 +328,24 @@ type Kinds = "header" | "incoming" | "removing" | "ghost";
 
 /** The view's decoration types for one palette; gutter labels are made as they are needed. */
 class ViewStyles implements vscode.Disposable {
-  #palette: PaletteName;
+  #look: Look;
   #fixed: Record<Kinds, vscode.TextEditorDecorationType>;
   readonly #gutters = new Map<string, vscode.TextEditorDecorationType>();
 
-  constructor(palette: PaletteName) {
-    this.#palette = palette;
+  constructor(look: Look) {
+    this.#look = look;
     this.#fixed = this.#create();
   }
 
   get style(): ViewStyle {
-    return viewStyle(this.#palette);
+    return viewStyle(this.#look);
   }
 
-  /** Returns whether the palette changed. */
-  setPalette(palette: PaletteName): boolean {
-    if (palette === this.#palette) return false;
+  /** Returns whether the palette or colors changed. */
+  setLook(look: Look): boolean {
+    if (sameLook(look, this.#look)) return false;
     this.#disposeTypes();
-    this.#palette = palette;
+    this.#look = look;
     this.#fixed = this.#create();
     return true;
   }
@@ -386,9 +386,9 @@ class ViewStyles implements vscode.Disposable {
   }
 
   #create(): Record<Kinds, vscode.TextEditorDecorationType> {
-    const style = viewStyle(this.#palette);
+    const style = viewStyle(this.#look);
     const color = (value: string): string | vscode.ThemeColor =>
-      this.#palette === "highContrast" ? new vscode.ThemeColor(value) : value;
+      this.#look.palette === "highContrast" ? new vscode.ThemeColor(value) : value;
     return {
       header: vscode.window.createTextEditorDecorationType({
         isWholeLine: true,
@@ -399,7 +399,7 @@ class ViewStyles implements vscode.Disposable {
         borderColor: new vscode.ThemeColor("editorWidget.border"),
       }),
       // Incoming lines look as they do in the editor: a solid bar and a tint.
-      incoming: decorationType(incomingStyle(this.#palette)),
+      incoming: decorationType(incomingStyle(this.#look)),
       removing: vscode.window.createTextEditorDecorationType({
         isWholeLine: true,
         color: color(style.removing),
@@ -439,7 +439,8 @@ class ViewStyles implements vscode.Disposable {
   }
 
   #gutterColor(kind: "removing" | "ghost"): string {
-    if (this.#palette !== "highContrast") return PALETTES[this.#palette][kind];
+    const { palette, colors } = this.#look;
+    if (palette !== "highContrast") return colorsFor(palette, colors)[kind];
     // A gutter image cannot use theme colors: white on dark high contrast, black on light.
     return vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrastLight
       ? "#000000"
