@@ -15,6 +15,7 @@ import {
   sleep,
   until,
   untilLenses,
+  untilSnapshot,
 } from "./workspace";
 
 interface Schema {
@@ -54,6 +55,7 @@ suite("FR-6 Look-back settings", () => {
     const editor = await open("settings/session.py");
     // A line added and removed between two saves is a session ghost, not a HEAD change.
     await setTextAndSave(editor, "k1\nk2\nadded\n");
+    await untilSnapshot("settings/session.py", "k1\nk2\nadded\n", "you");
     await setTextAndSave(editor, "k1\nk2\n");
     // The removed line came after k2 (line 1), so its marker sits above line 2.
     await untilLenses(editor.document.uri, [
@@ -84,6 +86,8 @@ suite("FR-6 Look-back settings", () => {
   });
 
   test("AC-6.3: changing either look-back updates open editors without a reload", async () => {
+    // Only commit ghosts here: the write below is also an External session removal.
+    await setSetting("lingr", "sessionLookbackMinutes", 0);
     await writeFile(inWorkspace("settings/commit.py"), "m1\nm3\n");
     await commit(["settings/commit.py"], "Drop m2");
     const editor = await open("settings/commit.py");

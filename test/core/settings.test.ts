@@ -88,7 +88,7 @@ describe("FR-10, FR-11 Theme and toggle settings (core)", () => {
     expect(read({ exclude: "*.log" }).settings.exclude).toEqual([]);
   });
 
-  test("AC-6.1, AC-6.2, AC-10.1, AC-11.1: the defaults", () => {
+  test("AC-6.1: the defaults of every setting, the look-backs included", () => {
     expect(DEFAULT_SETTINGS).toEqual({
       enabled: true,
       sessionLookbackMinutes: 60,

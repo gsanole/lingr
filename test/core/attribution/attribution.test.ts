@@ -74,10 +74,13 @@ describe("FR-7 Attribution: commits", () => {
     expect(describeMark(mark, NOW)).toHaveLength(1);
   });
 
-  test("AC-7.2, AC-7.3: session ghosts carry their source label and when they were removed", () => {
+  test("AC-7.2: a session ghost removed in the editor says You or in-editor tool, and when", () => {
     expect(describeMark(sessionGhost("you", NOW - 14 * MINUTE), NOW)).toEqual([
       "You or in-editor tool · 14 min ago (2026-12-19 11:46)",
     ]);
+  });
+
+  test("AC-7.3: a session ghost removed on disk says External (agent or tool), and when", () => {
     expect(describeMark(sessionGhost("external", NOW - 2 * HOUR), NOW)).toEqual([
       "External (agent or tool) · 2 h ago (2026-12-19 10:00)",
     ]);
