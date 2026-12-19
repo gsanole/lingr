@@ -1,7 +1,9 @@
 // Activate / deactivate, wiring only.
 import * as vscode from "vscode";
+import { gitFailureMessage } from "../core/git/health";
 import { choosePalette, type ThemeKind } from "../core/palette";
 import type { Settings } from "../core/settings";
+import type { FileNote } from "../core/status";
 import { ensureStoreIgnored } from "../core/snapshots/gitignore";
 import type { Mark } from "../core/surface/marks";
 import { PEEK_SCHEME, RemovedLines, SHOW_REMOVED } from "./codelens";
@@ -14,7 +16,7 @@ import {
   type ViewLineReport,
   type ViewStyle,
 } from "./lingrView";
-import { Folders, storeFor } from "./folders";
+import { type Folder, Folders, storeFor } from "./folders";
 import { loadSettings, SECTION, updateSetting } from "./settings";
 import { StatusBar, TOGGLE } from "./statusBar";
 import { type RefreshEvent, Surface } from "./surface";
@@ -28,7 +30,9 @@ const CLOCK_MS = 60_000;
 /** What Lingr shows, for its integration and performance tests. */
 export interface LingrApi {
   readonly onDidRefresh: vscode.Event<RefreshEvent>;
-  shown(uri: vscode.Uri): { incoming: readonly number[]; marks: readonly Mark[] } | undefined;
+  shown(
+    uri: vscode.Uri,
+  ): { incoming: readonly number[]; marks: readonly Mark[]; note?: FileNote } | undefined;
   /** The incoming lines set on a visible editor of `uri`. */
   decorated(uri: vscode.Uri): readonly number[] | undefined;
   incomingStyle(): IncomingStyle;
@@ -40,6 +44,8 @@ export interface LingrApi {
   viewStyle(): ViewStyle;
   /** Lines of a Lingr view whose attribution a click showed, and clicks on its header. */
   viewClicks(): { attribution: readonly number[]; lookback: number };
+  /** Error messages shown to the user (AC-13.4). */
+  errors(): readonly string[];
 }
 
 export function activate(context: vscode.ExtensionContext): LingrApi {
@@ -57,6 +63,9 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     }
   };
   warnClamped(loadSettings().clamped);
+  const errors: string[] = [];
+  const inFolder = (folder: Folder) => (document: vscode.TextDocument) =>
+    folder.pathOf(document.uri.fsPath) !== undefined;
 
   const folders = new Folders({
     enabled: () => settings.enabled,
@@ -64,10 +73,20 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
       void surface.refreshVisible("disk", (document) => document.uri.fsPath === file);
     },
     gitChanged: (folder) => {
-      void surface.refreshVisible(
-        "git",
-        (document) => folder.pathOf(document.uri.fsPath) !== undefined,
-      );
+      void surface.refreshVisible("git", inFolder(folder));
+    },
+    // AC-13.4: one error message, then session ghosts only until git works again.
+    gitFailed: (folder, error) => {
+      report(error);
+      if (errors.length === 0) {
+        const message = gitFailureMessage(error);
+        errors.push(message);
+        void vscode.window.showErrorMessage(message);
+      }
+      void surface.refreshVisible("git", inFolder(folder));
+    },
+    gitRecovered: (folder) => {
+      void surface.refreshVisible("git", inFolder(folder));
     },
     exclude: (folder) => loadSettings(folder).settings.exclude,
     report,
@@ -89,7 +108,12 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     report,
   });
   const statusBar = new StatusBar();
-  statusBar.update(settings.enabled);
+  /** The status bar follows Lingr's state and the active file (FR-13). */
+  const updateStatus = (): void => {
+    const active = vscode.window.activeTextEditor?.document.uri;
+    statusBar.update(settings.enabled, active && surface.shown(active)?.note);
+  };
+  updateStatus();
 
   let clock: ReturnType<typeof setInterval> | undefined;
   const setPalette = (): void => {
@@ -112,7 +136,9 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     statusBar,
     surface.onDidRefresh((event) => {
       view.sourceChanged(vscode.Uri.parse(event.uri));
+      updateStatus();
     }),
+    vscode.window.onDidChangeActiveTextEditor(updateStatus),
     new vscode.Disposable(() => {
       clearInterval(clock);
     }),
@@ -140,7 +166,7 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
       const read = loadSettings();
       settings = read.settings;
       warnClamped(read.clamped);
-      statusBar.update(settings.enabled);
+      updateStatus();
       repaint();
       const lookbackChanged =
         before.sessionLookbackMinutes !== settings.sessionLookbackMinutes ||
@@ -183,6 +209,7 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     viewLines: (uri) => view.report(uri),
     viewStyle: () => view.style,
     viewClicks: () => view.clicks,
+    errors: () => errors,
   };
 }
 

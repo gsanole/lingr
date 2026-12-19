@@ -1,5 +1,7 @@
-// The status bar item: shows whether Lingr is on and toggles it on click (AC-11.2).
+// The status bar item: shows whether Lingr is on and toggles it on click (AC-11.2), and why
+// the active file shows less than usual (FR-13).
 import * as vscode from "vscode";
+import { type FileNote, statusText } from "../core/status";
 
 export const TOGGLE = "lingr.toggle";
 
@@ -13,11 +15,11 @@ export class StatusBar implements vscode.Disposable {
     this.#item.show();
   }
 
-  update(enabled: boolean): void {
-    this.#item.text = enabled ? "$(history) Lingr" : "$(circle-slash) Lingr off";
-    this.#item.tooltip = enabled
-      ? "Lingr is on. Click to turn it off."
-      : "Lingr is off. Click to turn it on.";
+  /** Lingr's state, and why the active file shows less than usual (FR-13). */
+  update(enabled: boolean, note?: FileNote): void {
+    const { text, tooltip } = statusText(enabled, note);
+    this.#item.text = text;
+    this.#item.tooltip = tooltip;
   }
 
   get state(): { text: string; tooltip: string; command: string | undefined } {

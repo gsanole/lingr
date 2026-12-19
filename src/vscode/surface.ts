@@ -4,7 +4,9 @@
 import * as vscode from "vscode";
 import { splitLines } from "../core/diff/diff";
 import { fileGhosts } from "../core/ghosts/file";
+import { skipReason } from "../core/limits";
 import type { Settings } from "../core/settings";
+import type { FileNote } from "../core/status";
 import { fileMarks, type Mark, type WorkingChanges, workingChanges } from "../core/surface/marks";
 import type { RemovedLines } from "./codelens";
 import type { Decorations } from "./decorations";
@@ -26,6 +28,8 @@ export interface Shown {
   lines: readonly string[];
   incoming: readonly number[];
   marks: readonly Mark[];
+  /** Why the file shows less than usual: skipped (AC-13.2, AC-13.3) or no git (FR-13). */
+  note?: FileNote;
 }
 
 export interface SurfaceOptions {
@@ -121,6 +125,17 @@ export class Surface implements vscode.Disposable {
     if (folder === undefined || path === undefined) return;
     const version = document.version;
     const current = document.getText();
+    const skip = skipReason(current);
+    if (skip !== undefined) {
+      this.#show(document, reason, started, {
+        version,
+        lines: splitLines(current),
+        incoming: [],
+        marks: [],
+        note: skip,
+      });
+      return;
+    }
     const [working, ghosts] = await Promise.all([
       this.#working(folder, path, current),
       fileGhosts({
@@ -137,12 +152,19 @@ export class Surface implements vscode.Disposable {
     ]);
     // Lingr was turned off, or the document closed, while this ran.
     if (this.#gone(document)) return;
-    const shown: Shown = {
+    const note: FileNote | undefined = folder.inRepository
+      ? undefined
+      : { kind: folder.repository ? "git-failed" : "no-git" };
+    this.#show(document, reason, started, {
       version,
       lines: splitLines(current),
       incoming: working.incoming,
       marks: fileMarks(ghosts, working, current),
-    };
+      ...(note === undefined ? {} : { note }),
+    });
+  }
+
+  #show(document: vscode.TextDocument, reason: RefreshReason, started: number, shown: Shown) {
     this.#shown.set(document.uri.toString(), shown);
     for (const editor of vscode.window.visibleTextEditors) {
       if (editor.document === document) this.#paint(editor, shown);
