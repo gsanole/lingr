@@ -21,8 +21,17 @@ export async function readHead(git: Git): Promise<string> {
   return (await git(["rev-parse", "--verify", "HEAD"])).trim();
 }
 
+/**
+ * Reads the last N commits that touched a file (P-4, P-5). Each commit's content is read once
+ * and cached; a listing is cached per HEAD and file, so a save with HEAD unchanged runs no git
+ * at all. Only the look-back's number of commits is ever listed or read.
+ */
 export class CommitReader {
   readonly #git: Git;
+  /** Listings per HEAD and path, newest first; `complete` when git had no more commits. */
+  readonly #listings = new Map<string, { commits: ListedCommit[]; complete: boolean }>();
+  /** Commit contents per hash and paths. */
+  readonly #changes = new Map<string, Promise<CommitChange>>();
 
   constructor(git: Git) {
     this.#git = git;
@@ -31,10 +40,31 @@ export class CommitReader {
   /** The last `count` commits that touched `path` up to `head`, oldest first. */
   async recentChanges(path: string, head: string, count: number): Promise<CommitChange[]> {
     if (count <= 0) return [];
-    const listed = await this.#list(path, head, count);
-    const changes: CommitChange[] = [];
-    for (const { hash, paths } of listed.reverse()) changes.push(await this.#read(hash, paths));
-    return changes;
+    const listed = await this.#listing(path, head, count);
+    return Promise.all(listed.reverse().map((commit) => this.#change(commit)));
+  }
+
+  async #listing(path: string, head: string, count: number): Promise<ListedCommit[]> {
+    const key = `${head}\0${path}`;
+    let cached = this.#listings.get(key);
+    if (cached === undefined || (!cached.complete && cached.commits.length < count)) {
+      const commits = await this.#list(path, head, count);
+      cached = { commits, complete: commits.length < count };
+      this.#listings.set(key, cached);
+    }
+    return cached.commits.slice(0, count);
+  }
+
+  #change({ hash, paths }: ListedCommit): Promise<CommitChange> {
+    const key = [hash, ...paths].join("\0");
+    let change = this.#changes.get(key);
+    if (change === undefined) {
+      change = this.#read(hash, paths);
+      this.#changes.set(key, change);
+      // A failed read is not kept, so the next request tries again.
+      change.catch(() => this.#changes.delete(key));
+    }
+    return change;
   }
 
   /**
