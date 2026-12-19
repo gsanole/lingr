@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
+import { combineGhosts } from "../../../src/core/ghosts/combine";
 import { traceGhosts } from "../../../src/core/ghosts/trace";
+import type { Ghost } from "../../../src/core/model";
 
 /** Each version is written as a space-separated list of lines, oldest first. */
 const history = (...versions: string[]) => versions.map((v) => (v === "" ? [] : v.split(" ")));
@@ -69,5 +71,26 @@ describe("FR-5 Ghost placement", () => {
     ]);
     // Ghosts at different anchors are listed by anchor.
     expect(ghosts("a x b y c", "a b c")).toEqual(["x@0", "y@1"]);
+  });
+
+  test("AC-5.4: session and commit ghosts at one anchor are ordered by removal time, oldest last", () => {
+    const ghost = (text: string, anchor: number, removedAt: number, commit: boolean): Ghost => ({
+      text,
+      anchor,
+      removedAt,
+      attribution: commit
+        ? {
+            kind: "commit",
+            age: 1,
+            commit: { hash: "h", shortHash: "h", author: "A", date: removedAt, message: "m" },
+          }
+        : { kind: "session", source: "you" },
+    });
+    const combined = combineGhosts(
+      [ghost("c1", 0, 10, true), ghost("c2", 0, 10, true), ghost("c3", 1, 50, true)],
+      [ghost("s1", 0, 30, false), ghost("s2", 0, 5, false), ghost("s3", -1, 1, false)],
+      "a\nb\n",
+    );
+    expect(combined.map((g) => g.text)).toEqual(["s3", "s1", "c1", "c2", "s2", "c3"]);
   });
 });

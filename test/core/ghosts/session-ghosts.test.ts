@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
+import { combineGhosts } from "../../../src/core/ghosts/combine";
+import { commitGhosts } from "../../../src/core/ghosts/commits";
 import { sessionGhosts, type Snapshot } from "../../../src/core/ghosts/session";
+import type { Ghost } from "../../../src/core/model";
 
 const MINUTE = 60_000;
 const NOW = Date.UTC(2026, 0, 1, 12, 0);
@@ -95,5 +98,104 @@ describe("FR-3 Session ghosts", () => {
       expect(ghostsOf("a L b", "a b", "a L L b", "a L b", "a b", "a L b")).toEqual(["L@0"]);
     });
   });
-  test.todo("AC-3.4: a removal in both snapshots and a commit shows only the commit ghost");
+  describe("AC-3.4", () => {
+    const commit = (n: number, minutesAgo: number) => ({
+      hash: String(n).repeat(40),
+      shortHash: String(n).repeat(7),
+      author: "Dana",
+      date: NOW - minutesAgo * MINUTE,
+      message: `commit ${String(n)}`,
+    });
+    const options = { now: NOW, lookbackMinutes: 60 };
+    const label = (g: { text: string; anchor: number; attribution: { kind: string } }) =>
+      `${g.text}@${String(g.anchor)}:${g.attribution.kind}`;
+
+    test("AC-3.4: a removal in both snapshots and a commit shows only the commit ghost", () => {
+      // L is removed between two saves, then the removal is committed.
+      const current = "a\nb\n";
+      const session = sessionGhosts([snap("a L b", 30), snap("a b", 20)], current, options);
+      const commits = commitGhosts(
+        [
+          { text: "a\nL\nb\n", commit: commit(1, 60) },
+          { text: "a\nb\n", commit: commit(2, 10) },
+        ],
+        current,
+        2,
+      );
+      expect(combineGhosts(commits, session, current).map(label)).toEqual(["L@0:commit"]);
+    });
+
+    test("AC-3.4: session ghosts not in any commit are kept beside commit ghosts", () => {
+      // The commit removes L; later saves remove M, which is not committed yet.
+      const current = "a\nb\n";
+      const session = sessionGhosts(
+        [snap("a L b M", 30), snap("a b M", 20), snap("a b", 5)],
+        current,
+        options,
+      );
+      const commits = commitGhosts(
+        [
+          { text: "a\nL\nb\nM\n", commit: commit(1, 60) },
+          { text: "a\nb\nM\n", commit: commit(2, 10) },
+        ],
+        current,
+        2,
+      );
+      expect(combineGhosts(commits, session, current).map(label)).toEqual([
+        "L@0:commit",
+        "M@1:session",
+      ]);
+    });
+
+    test("AC-3.4: one commit ghost hides one matching session ghost, not every copy", () => {
+      // L is removed twice in the session; only one of the removals is committed.
+      const current = "a\nb\n";
+      const session = sessionGhosts(
+        [snap("a L L b", 40), snap("a L b", 30), snap("a b", 20)],
+        current,
+        options,
+      );
+      const commits = commitGhosts(
+        [
+          { text: "a\nL\nb\n", commit: commit(1, 60) },
+          { text: "a\nb\n", commit: commit(2, 10) },
+        ],
+        current,
+        2,
+      );
+      expect(combineGhosts(commits, session, current).map(label)).toEqual([
+        "L@0:commit",
+        "L@0:session",
+      ]);
+    });
+
+    test("AC-3.4: a commit ghost hides a session ghost among identical neighbours", () => {
+      // The two chains may anchor the same removal of L on different copies of L:
+      // after a (line 0) or after the surviving L (line 1).
+      const removedL = (anchor: number, kind: "commit" | "session"): Ghost => ({
+        text: "L",
+        anchor,
+        removedAt: NOW - 10 * MINUTE,
+        attribution:
+          kind === "commit"
+            ? { kind, commit: commit(2, 10), age: 1 }
+            : { kind, source: "external" },
+      });
+      const current = "a\nL\nb\n";
+      for (const [c, s] of [
+        [1, 0],
+        [0, 1],
+      ] as const) {
+        const combined = combineGhosts([removedL(c, "commit")], [removedL(s, "session")], current);
+        expect(combined.map(label)).toEqual([`L@${String(c)}:commit`]);
+      }
+      // A different line between the two anchors means two different removals.
+      const apart = combineGhosts(
+        [removedL(2, "commit")],
+        [removedL(0, "session")],
+        "a\nL\nb\nc\n",
+      );
+      expect(apart.map(label)).toEqual(["L@0:session", "L@2:commit"]);
+    });
+  });
 });
