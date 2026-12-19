@@ -70,10 +70,12 @@ describe("fixture", () => {
     expect(first.dir).not.toBe(second.dir);
     const head = (repo: FixtureRepo) => git(repo.dir, "rev-parse", "HEAD");
     expect(await head(first)).toBe(await head(second));
-    const dates = await git(first.dir, "log", "--reverse", "--format=%aI %cI");
+    // Raw dates (epoch seconds and zone) read the same in every git version;
+    // %aI prints UTC as "+00:00" in older git and "Z" in newer git.
+    const dates = await git(first.dir, "log", "--reverse", "--date=raw", "--format=%ad %cd");
     expect(dates.trim().split("\n")).toEqual([
-      "2026-01-01T00:00:00+00:00 2026-01-01T00:00:00+00:00",
-      "2026-01-01T01:00:00+00:00 2026-01-01T01:00:00+00:00",
+      "1767225600 +0000 1767225600 +0000", // 2026-01-01T00:00:00Z
+      "1767229200 +0000 1767229200 +0000", // 2026-01-01T01:00:00Z
     ]);
   });
 
