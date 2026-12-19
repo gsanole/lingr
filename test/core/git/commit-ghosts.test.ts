@@ -121,6 +121,23 @@ describe("FR-4 Commit ghosts", () => {
     );
     expect((await ghostsIn(repo, "lib/b.py", 2)).map(label)).toEqual(["L@0-2", "f@4-1"]);
   });
+  test("AC-4.1: lines holding git's separators and a message that looks like a diff are read as text", async () => {
+    const odd = "x\x1ey";
+    const repo = await build(
+      fixture()
+        .commit("a.py", lines("a", odd, "b", "index 1234567..89abcde"))
+        .commit("a.py", lines("a", "b"), {
+          message: "Drop\n\nindex 0000000..1111111\n:100644 100644 abc def M",
+        }),
+    );
+    const ghosts = await ghostsIn(repo, "a.py", 2);
+    expect(ghosts.map(label)).toEqual([`${odd}@0-1`, "index 1234567..89abcde@1-1"]);
+    const attribution = ghosts[0]?.attribution;
+    expect(attribution?.kind === "commit" && attribution.commit.message).toBe(
+      "Drop\n\nindex 0000000..1111111\n:100644 100644 abc def M",
+    );
+  });
+
   test("AC-4.1: a change between two listed commits, such as from a merge, is not credited to the later one", async () => {
     const commit = (n: number) => ({
       hash: String(n).repeat(40),

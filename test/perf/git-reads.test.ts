@@ -4,8 +4,9 @@ import { CommitReader } from "../../src/core/git/reader";
 import { gitRunner, type Git } from "../../src/core/git/runner";
 import { fixture, type FixtureBuilder, type FixtureRepo } from "../helpers/fixture";
 
-// T-4 counting tests. A commit is "read" when git show fetches its content; git log only
-// lists hashes and paths, and is counted separately.
+// T-4 counting tests. A commit's content is "read" when git cat-file fetches a version of the
+// file it changed; git log lists commits with the IDs of those versions, and is counted
+// separately. Versions are cached by ID, so a version two commits share is read once.
 
 const repos: FixtureRepo[] = [];
 afterEach(async () => {
@@ -18,15 +19,15 @@ async function build(builder: FixtureBuilder): Promise<FixtureRepo> {
   return repo;
 }
 
-/** A git runner that records every call, and how often each commit's content is read. */
+/** A git runner that records every call, and how often each version of a file is read. */
 function counting(git: Git) {
   const calls: string[][] = [];
   const reads = new Map<string, number>();
   const wrapped: Git = async (args) => {
     calls.push([...args]);
-    if (args[0] === "show") {
-      const hash = args[args.indexOf("--") - 1] ?? "";
-      reads.set(hash, (reads.get(hash) ?? 0) + 1);
+    if (args[0] === "cat-file") {
+      const id = args.at(-1) ?? "";
+      reads.set(id, (reads.get(id) ?? 0) + 1);
     }
     return git(args);
   };
@@ -53,8 +54,9 @@ describe("P-4, P-5 Git reads", () => {
     const { git, calls, reads } = counting(real);
     const reader = new CommitReader(git);
 
+    // Two commits: the version before the older one, the one between, and the latest.
     await reader.recentChanges("file.txt", head, 2);
-    expect([...reads.values()]).toEqual([1, 1]);
+    expect([...reads.values()]).toEqual([1, 1, 1]);
 
     // A save with HEAD unchanged: everything comes from the cache, git is not run at all.
     const before = calls.length;
@@ -62,9 +64,9 @@ describe("P-4, P-5 Git reads", () => {
     await reader.recentChanges("file.txt", head, 1);
     expect(calls.length).toBe(before);
 
-    // A larger look-back reads only the commit not read yet.
+    // A larger look-back reads only the version not read yet.
     await reader.recentChanges("file.txt", head, 3);
-    expect([...reads.values()]).toEqual([1, 1, 1]);
+    expect([...reads.values()]).toEqual([1, 1, 1, 1]);
 
     // Back to a smaller look-back: still no git calls.
     const after = calls.length;
@@ -80,21 +82,37 @@ describe("P-4, P-5 Git reads", () => {
     const { git, reads } = counting(real);
     const reader = new CommitReader(git);
     await reader.recentChanges("a.txt", await readHead(real), 2);
-    // Commit the working-tree change with an explicit identity: the fixture repository has
-    // no user configured.
-    await real([
-      "-c",
-      "user.name=Lingr Test",
-      "-c",
-      "user.email=lingr-test@example.com",
-      "commit",
-      "--quiet",
-      "--no-verify",
-      "-am",
-      "Drop b",
-    ]);
+    expect([...reads.values()]).toEqual([1, 1]);
+    await commitAll(real, "Drop b");
+
     await reader.recentChanges("a.txt", await readHead(real), 2);
+
     expect([...reads.values()]).toEqual([1, 1, 1]);
+  });
+
+  test("AC-1.2: after committing the file's current text, its commits are listed and nothing more is read", async () => {
+    const repo = await build(
+      fixture().commit("a.txt", "a\nL\nb\n").commit("a.txt", "a\nb\n").write("a.txt", "a\n"),
+    );
+    const real = gitRunner({ gitPath: "git", cwd: repo.dir });
+    const { git, calls, reads } = counting(real);
+    const reader = new CommitReader(git);
+    await reader.recentChanges("a.txt", await readHead(real), 2);
+    await commitAll(real, "Drop b");
+    const before = calls.length;
+
+    // The editor's text, even with Windows line endings, is the version just committed.
+    const changes = await reader.recentChanges("a.txt", await readHead(real), 2, ["a\r\n"]);
+
+    expect(calls.slice(before).map((args) => args[0])).toEqual(["log"]);
+    expect([...reads.values()]).toEqual([1, 1]);
+    expect(changes.map(({ before: b, after }) => [b, after])).toEqual([
+      [
+        ["a", "L", "b"],
+        ["a", "b"],
+      ],
+      [["a", "b"], ["a"]],
+    ]);
   });
 
   test("P-4: a failed read is not cached, so the next request reads the commit again", async () => {
@@ -103,7 +121,7 @@ describe("P-4, P-5 Git reads", () => {
     const head = await readHead(real);
     let failNext = true;
     const { git, reads } = counting(async (args) => {
-      if (args[0] === "show" && failNext) {
+      if (args[0] === "cat-file" && failNext) {
         failNext = false;
         throw new Error("git failed");
       }
@@ -112,7 +130,7 @@ describe("P-4, P-5 Git reads", () => {
     const reader = new CommitReader(git);
     await expect(reader.recentChanges("file.txt", head, 1)).rejects.toThrow("git failed");
     expect(await reader.recentChanges("file.txt", head, 1)).toHaveLength(1);
-    expect([...reads.values()]).toEqual([2]);
+    expect([...reads.values()].sort()).toEqual([1, 2]);
   });
 
   test("P-5: only the commits needed for the current look-back are read", async () => {
@@ -123,7 +141,8 @@ describe("P-4, P-5 Git reads", () => {
       const { git, calls, reads } = counting(real);
       const changes = await new CommitReader(git).recentChanges("file.txt", head, lookback);
       expect(changes).toHaveLength(lookback);
-      expect(reads.size).toBe(lookback);
+      // Each listed commit's version after it, and the version before the oldest.
+      expect(reads.size).toBe(lookback === 0 ? 0 : lookback + 1);
       // The listing asks git for exactly the look-back's number of commits.
       const logs = calls.filter((c) => c[0] === "log");
       expect(logs).toHaveLength(lookback === 0 ? 0 : 1);
@@ -131,3 +150,18 @@ describe("P-4, P-5 Git reads", () => {
     }
   });
 });
+
+/** Commits the working tree with an explicit identity: fixture repositories configure none. */
+async function commitAll(git: Git, message: string): Promise<void> {
+  await git([
+    "-c",
+    "user.name=Lingr Test",
+    "-c",
+    "user.email=lingr-test@example.com",
+    "commit",
+    "--quiet",
+    "--no-verify",
+    "-am",
+    message,
+  ]);
+}

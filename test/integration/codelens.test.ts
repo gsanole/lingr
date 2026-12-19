@@ -7,6 +7,7 @@ import {
   activateLingr,
   closeAll,
   commit,
+  history,
   inWorkspace,
   open,
   setTextAndSave,
@@ -53,9 +54,19 @@ suite("FR-8 CodeLens markers", () => {
 
     await setTextAndSave(editor, "one\nfour\n");
 
-    await untilLenses(editor.document.uri, [
-      { line: 1, title: "⟲ 2 lines removed · You · just now" },
-    ]);
+    try {
+      await untilLenses(editor.document.uri, [
+        { line: 1, title: "⟲ 2 lines removed · You · just now" },
+      ]);
+    } catch (error) {
+      // Which snapshot carried the label, and when, if the lens is wrong.
+      const snapshots = (await history("lens/mixed.py")).map(
+        ({ source, text, time }) => `${source} ${String(time)} ${JSON.stringify(text)}`,
+      );
+      throw new Error(`${String(error)}; snapshots: ${snapshots.join(" | ")}`, {
+        cause: error,
+      });
+    }
     assert.deepEqual(
       lingr.shown(editor.document.uri)?.marks.map(({ state, text }) => [state, text]),
       [
