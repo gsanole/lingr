@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { SnapshotStore } from "../../../src/core/snapshots/store";
@@ -68,8 +68,60 @@ describe("FR-12 Snapshot store", () => {
     expect(gunzipSync(object).equals(content)).toBe(true);
   });
 
+  test("AC-12.1: a line cut short by a crash does not hide later snapshots", async () => {
+    const indexFile = join(root, ".lingr", "index", `${sha256("a.py")}.jsonl`);
+    await mkdir(dirname(indexFile), { recursive: true });
+    await writeFile(indexFile, '{"time":1,"hash":"abc');
+
+    await new SnapshotStore(root).write("a.py", "x\n", { time: 2, source: "you" });
+
+    const lines = (await readFile(indexFile, "utf8")).split("\n");
+    expect(lines).toEqual([
+      '{"time":1,"hash":"abc',
+      JSON.stringify({ time: 2, hash: sha256("x\n"), source: "you" }),
+      "",
+    ]);
+  });
+
   test.todo(
     "AC-12.3: over 100 MB or older than 7 days, the oldest snapshots are pruned until both limits are met",
   );
-  test.todo("AC-12.5: two consecutive saves with identical content store one snapshot");
+  test("AC-12.5: two consecutive saves with identical content store one snapshot", async () => {
+    const store = new SnapshotStore(root);
+
+    await store.write("a.py", "same\n", { time: 1, source: "you" });
+    await store.write("a.py", "same\n", { time: 2, source: "external" });
+
+    expect(await indexOf("a.py")).toEqual([{ time: 1, hash: sha256("same\n"), source: "you" }]);
+  });
+
+  test("AC-12.5: content that comes back after a different save is stored again", async () => {
+    const store = new SnapshotStore(root);
+
+    await store.write("a.py", "x\n", { time: 1, source: "you" });
+    await store.write("a.py", "y\n", { time: 2, source: "you" });
+    await store.write("a.py", "x\n", { time: 3, source: "you" });
+
+    expect((await indexOf("a.py")).map((entry) => (entry as { time: number }).time)).toEqual([
+      1, 2, 3,
+    ]);
+  });
+
+  test("AC-12.5: a new store instance still sees the last snapshot on disk", async () => {
+    await new SnapshotStore(root).write("a.py", "same\n", { time: 1, source: "you" });
+    await new SnapshotStore(root).write("a.py", "same\n", { time: 2, source: "you" });
+
+    expect(await indexOf("a.py")).toHaveLength(1);
+  });
+
+  test("AC-12.5: identical saves fired together store one snapshot", async () => {
+    const store = new SnapshotStore(root);
+
+    await Promise.all([
+      store.write("a.py", "same\n", { time: 1, source: "you" }),
+      store.write("a.py", "same\n", { time: 2, source: "external" }),
+    ]);
+
+    expect(await indexOf("a.py")).toHaveLength(1);
+  });
 });

@@ -2,7 +2,7 @@
 // and one index per source file in .lingr/index/<path hash>.jsonl, one line per snapshot.
 // Paths given to the store are workspace-relative and already checked by eligibility.ts.
 import { createHash, randomBytes } from "node:crypto";
-import { appendFile, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { gzip as gzipCallback } from "node:zlib";
@@ -35,6 +35,17 @@ const exists = async (path: string): Promise<boolean> =>
     () => false,
   );
 
+/** Index entries, oldest first; a line cut short by a crash is skipped. */
+function parseIndex(text: string): IndexEntry[] {
+  return text.split("\n").flatMap((line) => {
+    try {
+      return [JSON.parse(line) as IndexEntry];
+    } catch {
+      return [];
+    }
+  });
+}
+
 export class SnapshotStore {
   readonly #dir: string;
   /** Operations run one at a time, so concurrent saves cannot interleave their writes. */
@@ -45,16 +56,27 @@ export class SnapshotStore {
     this.#dir = join(root, STORE_DIR);
   }
 
-  /** Stores a snapshot of `path` (workspace-relative, `/`-separated). */
+  /**
+   * Stores a snapshot of `path` (workspace-relative, `/`-separated), unless the file's last
+   * snapshot has the same content (AC-12.5).
+   */
   write(path: string, content: string | Uint8Array, options: WriteOptions): Promise<void> {
     return this.#serial(async () => {
       const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
       const hash = sha256(bytes);
+      const text = await this.#readIndex(path);
+      if (parseIndex(text).at(-1)?.hash === hash) return;
       await this.#writeObject(hash, bytes);
       const entry: IndexEntry = { time: options.time, hash, source: options.source };
+      // Start on a new line if a crash cut the last one short, so this entry stays readable.
+      const separator = text === "" || text.endsWith("\n") ? "" : "\n";
       await mkdir(join(this.#dir, "index"), { recursive: true });
-      await appendFile(this.#indexPath(path), `${JSON.stringify(entry)}\n`);
+      await appendFile(this.#indexPath(path), `${separator}${JSON.stringify(entry)}\n`);
     });
+  }
+
+  #readIndex(path: string): Promise<string> {
+    return readFile(this.#indexPath(path), "utf8").catch(() => "");
   }
 
   #indexPath(path: string): string {
