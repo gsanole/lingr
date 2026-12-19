@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Workspace } from "../../../src/core/eligibility";
 import { gitRunner } from "../../../src/core/git/runner";
-import { BATCH_MS, Recorder, type RecorderOptions } from "../../../src/core/snapshots/recorder";
+import {
+  BATCH_MS,
+  Recorder,
+  type RecorderOptions,
+  SAVE_WAIT_MS,
+} from "../../../src/core/snapshots/recorder";
 import { SnapshotStore } from "../../../src/core/snapshots/store";
 import { fixture, type FixtureRepo } from "../../helpers/fixture";
 
@@ -72,7 +77,7 @@ describe("D-5 Recording saves and disk changes", () => {
     const { recorder: r } = recorder();
     await writeFile(file("a.py"), "a\nc\n");
 
-    r.saved(file("a.py"));
+    void r.saved(file("a.py"));
     await r.idle();
 
     expect(await sources("a.py")).toEqual([{ text: "a\nc\n", source: "you" }]);
@@ -121,11 +126,113 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("notes.md")).toEqual([{ text: "new notes\n", source: "external" }]);
   });
 
+  test("AC-7.3: each External snapshot is announced once written, so open editors can update", async () => {
+    const announced: string[] = [];
+    const storedWhenAnnounced: Promise<unknown>[] = [];
+    const { recorder: r, scheduler } = recorder({
+      recorded: (path) => {
+        announced.push(path);
+        storedWhenAnnounced.push(sources("a.py"));
+      },
+    });
+    await writeFile(file("a.py"), "agent\n");
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+    await writeFile(file("secret.log"), "ignored\n");
+    r.changed(file("secret.log"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(announced).toEqual([file("a.py")]);
+    expect(await Promise.all(storedWhenAnnounced)).toEqual([
+      [{ text: "agent\n", source: "external" }],
+    ]);
+  });
+
+  test("AC-7.2: a save resolves once its snapshot is written", async () => {
+    const announced: string[] = [];
+    const { recorder: r } = recorder({ recorded: (path) => announced.push(path) });
+    await writeFile(file("a.py"), "mine\n");
+
+    await r.saved(file("a.py"));
+
+    expect(await sources("a.py")).toEqual([{ text: "mine\n", source: "you" }]);
+    expect(announced).toEqual([]);
+  });
+
+  test("T-7: a save that fails still resolves, and the error is reported", async () => {
+    const failing = { write: () => Promise.reject(new Error("disk full")) };
+    const { recorder: r, errors } = recorder({ store: failing });
+    await writeFile(file("a.py"), "mine\n");
+
+    await r.saved(file("a.py"));
+
+    expect(errors).toHaveLength(1);
+  });
+
+  test("AC-7.2: a disk change seen before its save event arrives waits for the save and is not External", async () => {
+    const { recorder: r, scheduler } = recorder();
+    r.saving(file("a.py"));
+    await writeFile(file("a.py"), "mine\n");
+
+    // The watcher's batch fires before VS Code reports the save.
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+    expect(scheduler.pending.size).toBe(1);
+
+    await r.saved(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "mine\n", source: "you" }]);
+  });
+
+  test("AC-7.3: a save that never completes holds back disk changes for at most 5 s", async () => {
+    const { recorder: r, scheduler } = recorder();
+    r.saving("a.py");
+    await writeFile(file("a.py"), "agent\n");
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+
+    clock += SAVE_WAIT_MS + 1;
+    scheduler.fire();
+    await r.idle();
+
+    expect(SAVE_WAIT_MS).toBe(5_000);
+    expect(await sources("a.py")).toEqual([{ text: "agent\n", source: "external" }]);
+  });
+
+  test("AC-11.3: while Lingr is off nothing is recorded, not even a batch already waiting", async () => {
+    let active = true;
+    const { recorder: r, scheduler } = recorder({ active: () => active });
+    await writeFile(file("a.py"), "before\n");
+    r.changed(file("a.py"));
+
+    active = false;
+    scheduler.fire();
+    await r.idle();
+    r.saving(file("a.py"));
+    await r.saved(file("a.py"));
+    r.changed(file("a.py"));
+
+    expect(scheduler.pending.size).toBe(0);
+    expect(await sources("a.py")).toEqual([]);
+
+    active = true;
+    await r.saved(file("a.py"));
+    expect(await sources("a.py")).toEqual([{ text: "before\n", source: "you" }]);
+  });
+
   test("AC-7.2: the disk change caused by an editor save matches its hash and is not External", async () => {
     // Typing goes on after the save: the save's own write must not snapshot that text.
     const { recorder: r, scheduler } = recorder({ unsaved: () => "saved\nstill typing\n" });
     await writeFile(file("a.py"), "saved\n");
-    r.saved(file("a.py"));
+    void r.saved(file("a.py"));
     r.changed(file("a.py"));
     scheduler.fire();
     await r.idle();
@@ -138,7 +245,7 @@ describe("D-5 Recording saves and disk changes", () => {
     const step = async (text: string, how: "saved" | "changed"): Promise<void> => {
       clock += 1;
       await writeFile(file("a.py"), text);
-      if (how === "saved") r.saved(file("a.py"));
+      if (how === "saved") void r.saved(file("a.py"));
       r.changed(file("a.py"));
       scheduler.fire();
       await r.idle();
@@ -192,7 +299,7 @@ describe("D-5 Recording saves and disk changes", () => {
     });
     await writeFile(file("a.py"), "a\nc\n");
 
-    r.saved(file("a.py"));
+    void r.saved(file("a.py"));
     await r.idle();
 
     expect(asked).toEqual(["a.py"]);
@@ -207,7 +314,7 @@ describe("D-5 Recording saves and disk changes", () => {
     await writeFile(file("debug.log"), "ignored\n");
     await writeFile(file(".env"), "SECRET=1\n");
 
-    r.saved(file("debug.log"));
+    void r.saved(file("debug.log"));
     r.changed(file(".env"));
     r.changed(file(join(".lingr", "index", "x.jsonl")));
     r.changed(file(join(".git", "index")));
@@ -227,8 +334,8 @@ describe("D-5 Recording saves and disk changes", () => {
     });
     await writeFile(file("notes.md"), "later\n");
 
-    r.saved(file("a.py"));
-    r.saved(file("notes.md"));
+    void r.saved(file("a.py"));
+    void r.saved(file("notes.md"));
     await r.idle();
 
     expect(errors).toHaveLength(1);

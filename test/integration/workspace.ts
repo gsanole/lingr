@@ -1,10 +1,13 @@
 // The workspace the integration tests run in: a git repository where each file below is
 // committed once (so HEAD holds it), plus helpers to edit files and read Lingr's snapshots.
 import * as assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import * as vscode from "vscode";
 import { SnapshotStore, type StoredSnapshot } from "../../src/core/snapshots/store";
+import type { LingrApi } from "../../src/vscode/extension";
 
 export { WORKSPACE_FILES } from "./workspace-files";
 
@@ -104,6 +107,89 @@ export async function closeAll(): Promise<void> {
   await vscode.commands.executeCommand("workbench.action.closeAllEditors");
 }
 
-export async function activateLingr(): Promise<void> {
-  await vscode.extensions.getExtension(EXTENSION_ID)?.activate();
+export async function activateLingr(): Promise<LingrApi> {
+  const extension = vscode.extensions.getExtension<LingrApi>(EXTENSION_ID);
+  assert.ok(extension, "Lingr is installed in the test instance");
+  return extension.activate();
+}
+
+const run = promisify(execFile);
+
+/** Commits `paths` as they are on disk, as Dana, with git itself. */
+export async function commit(paths: readonly string[], message: string): Promise<void> {
+  const git = (...args: string[]) =>
+    run("git", ["-c", "user.name=Dana", "-c", "user.email=dana@example.com", ...args], {
+      cwd: workspaceRoot(),
+    });
+  await git("add", "--", ...paths);
+  await git("commit", "-q", "-m", message, "--", ...paths);
+}
+
+/** The CodeLenses VS Code gets for a document, as line and title. */
+export async function lenses(uri: vscode.Uri): Promise<{ line: number; title: string }[]> {
+  const found = await vscode.commands.executeCommand<vscode.CodeLens[]>(
+    "vscode.executeCodeLensProvider",
+    uri,
+  );
+  return found
+    .filter((lens) => lens.command?.command === "lingr.showRemoved")
+    .map((lens) => ({ line: lens.range.start.line, title: lens.command?.title ?? "" }));
+}
+
+/** Waits until the document's lenses are exactly `expected`; on timeout, says what was seen. */
+export async function untilLenses(
+  uri: vscode.Uri,
+  expected: { line: number; title: string }[],
+  timeoutMs = 10_000,
+): Promise<void> {
+  let seen: unknown;
+  try {
+    await until(async () => {
+      seen = await lenses(uri);
+      return JSON.stringify(seen) === JSON.stringify(expected);
+    }, timeoutMs);
+  } catch {
+    throw new Error(
+      `lenses never became ${JSON.stringify(expected)}; last: ${JSON.stringify(seen)}`,
+    );
+  }
+}
+
+/** Waits until the incoming lines painted on the document's editor are exactly `expected`. */
+export async function untilIncoming(
+  lingr: LingrApi,
+  uri: vscode.Uri,
+  expected: readonly number[],
+): Promise<void> {
+  try {
+    await until(() =>
+      Promise.resolve(JSON.stringify(lingr.decorated(uri)) === JSON.stringify(expected)),
+    );
+  } catch {
+    throw new Error(
+      `incoming lines never became ${JSON.stringify(expected)}; last: ${JSON.stringify(lingr.decorated(uri))}`,
+    );
+  }
+}
+
+/** Sets a user setting; `undefined` removes it. */
+export async function setSetting(section: string, key: string, value: unknown): Promise<void> {
+  await vscode.workspace
+    .getConfiguration(section)
+    .update(key, value, vscode.ConfigurationTarget.Global);
+}
+
+/** Removes every user setting the tests may have set. */
+export async function resetSettings(): Promise<void> {
+  for (const key of [
+    "enabled",
+    "sessionLookbackMinutes",
+    "commitLookback",
+    "theme",
+    "dayStart",
+    "nightStart",
+  ]) {
+    await setSetting("lingr", key, undefined);
+  }
+  await setSetting("workbench", "colorTheme", undefined);
 }

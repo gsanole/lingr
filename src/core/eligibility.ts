@@ -132,6 +132,11 @@ function inside(root: string, path: string): string | undefined {
   return fromRoot.split(sep).join("/");
 }
 
+/** Whether git tracks `path`, or leaves it untracked without ignoring it; false if git fails. */
+export async function gitKnows(git: Git, path: string): Promise<boolean> {
+  return (await gitListed(git, [path]))?.has(path) ?? false;
+}
+
 /** The paths git tracks, or leaves untracked without ignoring (S-2); undefined if git fails. */
 async function gitListed(git: Git, paths: readonly string[]): Promise<Set<string> | undefined> {
   try {

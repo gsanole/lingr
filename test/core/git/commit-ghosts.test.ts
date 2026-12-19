@@ -197,6 +197,16 @@ describe("D-5 HEAD baseline", () => {
     expect(await headVersion(git, "../outside.py")).toBeUndefined();
   });
 
+  test("AC-1.2: a file's version at a given commit is read from that commit, not from HEAD", async () => {
+    const repo = await build(fixture().commit("a.py", "first\n").commit("a.py", "second\n"));
+    const git = gitRunner({ gitPath: "git", cwd: repo.dir });
+    const head = (await git(["rev-parse", "HEAD"])).trim();
+    const parent = (await git(["rev-parse", "HEAD~1"])).trim();
+
+    expect(await headVersion(git, "a.py", parent)).toBe("first\n");
+    expect(await headVersion(git, "a.py", head)).toBe("second\n");
+  });
+
   test("AC-3.1: a repository with no commit has no HEAD version", async () => {
     const repo = await build(fixture().write("a.py", "a\n"));
 

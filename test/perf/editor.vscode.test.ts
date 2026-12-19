@@ -3,15 +3,18 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
+import type { RefreshEvent } from "../../src/vscode/surface";
 import {
   activateLingr,
   closeAll,
   history,
+  lenses,
   open,
   sleep,
   until,
   untilSnapshot,
 } from "../integration/workspace";
+import { recordTiming } from "../helpers/perf";
 
 type Spawner = "execFile" | "spawn" | "exec" | "fork";
 const SPAWNERS: readonly Spawner[] = ["execFile", "spawn", "exec", "fork"];
@@ -80,5 +83,37 @@ suite("P-1, P-2 Editor path", () => {
     assert.ok(spawnsOnSave > 0, "a save runs git through the counted functions");
   });
 
-  test("P-2: highlights and CodeLens update within 200 ms of a save for files under 5,000 lines");
+  test("P-2: highlights and CodeLens update within 200 ms of a save for files under 5,000 lines", async () => {
+    const lingr = await activateLingr();
+    const editor = await open("perf/large.py");
+    const uri = editor.document.uri;
+    assert.equal(editor.document.lineCount, 5_001, "5,000 lines and the empty one after the last");
+    const timings: number[] = [];
+
+    for (let run = 0; run < 20; run++) {
+      // Each run changes one line and deletes another, so both highlights and lenses change.
+      const changed = 100 + run * 200;
+      await editor.edit((edit) => {
+        edit.replace(editor.document.lineAt(changed).range, `changed_${String(run)} = True`);
+        edit.delete(editor.document.lineAt(changed + 50).rangeIncludingLineBreak);
+      });
+      const refreshed = new Promise<void>((done) => {
+        const listener = lingr.onDidRefresh((event: RefreshEvent) => {
+          if (event.uri !== uri.toString() || event.reason !== "save") return;
+          listener.dispose();
+          done();
+        });
+      });
+      const started = performance.now();
+      assert.ok(await editor.document.save());
+      await refreshed;
+      timings.push(performance.now() - started);
+      assert.ok(lingr.decorated(uri)?.includes(changed), "the changed line is highlighted");
+    }
+
+    const lensCount = (await lenses(uri)).length;
+    assert.ok(lensCount >= 20, `a lens marks each removal (${String(lensCount)})`);
+    const middle = await recordTiming("P-2", timings);
+    assert.ok(middle <= 200, `median save-to-update time ${middle.toFixed(1)} ms is over 200 ms`);
+  });
 });

@@ -11,7 +11,12 @@ import { type Snapshot, sessionGhosts } from "./session";
 export interface FileGhostRequest {
   store: Pick<SnapshotStore, "history">;
   /** Absent when the workspace is not a git repository (AC-13.1). */
-  commits?: { git: Git; reader: Pick<CommitReader, "recentChanges"> };
+  commits?: {
+    git: Git;
+    reader: Pick<CommitReader, "recentChanges">;
+    /** The commit HEAD points at, undefined before the first commit; asks git when absent. */
+    head?: () => Promise<string | undefined>;
+  };
   /** Workspace-relative, `/`-separated. */
   path: string;
   /** The file's text now, saved or not. */
@@ -42,7 +47,7 @@ async function commitGhostsOf(
 ): Promise<Ghost[]> {
   if (commits === undefined) return [];
   // A repository with no commit yet has no HEAD, and so no commit ghosts.
-  const head = await readHead(commits.git).catch(() => undefined);
+  const head = await (commits.head?.() ?? readHead(commits.git).catch(() => undefined));
   if (head === undefined) return [];
   return readCommitGhosts(commits.reader, { path, head, current, lookback: commitLookback });
 }

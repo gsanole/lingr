@@ -199,10 +199,17 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
   );
 }
 
-/** D-5: the file's text at HEAD; undefined when HEAD lacks it or there is no commit yet. */
-export async function headVersion(git: Git, path: string): Promise<string | undefined> {
+/**
+ * D-5: the file's text at HEAD, or at the commit `rev`; undefined when that commit lacks the
+ * file or there is no commit yet.
+ */
+export async function headVersion(
+  git: Git,
+  path: string,
+  rev = "HEAD",
+): Promise<string | undefined> {
   try {
-    return await git(["show", "--no-textconv", `HEAD:./${path}`]);
+    return await git(["show", "--no-textconv", `${rev}:./${path}`]);
   } catch {
     return undefined;
   }

@@ -94,14 +94,18 @@ suite("FR-12 Snapshot store: workspace", () => {
 
   test("AC-12.4: the command is listed as Lingr: Clear Session Snapshots", () => {
     const extension = vscode.extensions.getExtension(EXTENSION_ID);
-    const commands = (extension?.packageJSON as { contributes?: { commands?: unknown[] } })
-      .contributes?.commands;
-    assert.deepEqual(commands, [
-      {
-        command: "lingr.clearSessionSnapshots",
-        title: "Clear Session Snapshots",
-        category: "Lingr",
-      },
-    ]);
+    const commands = (
+      extension?.packageJSON as { contributes?: { commands?: { command: string }[] } }
+    ).contributes?.commands;
+    assert.deepEqual(
+      commands?.filter(({ command }) => command === "lingr.clearSessionSnapshots"),
+      [
+        {
+          command: "lingr.clearSessionSnapshots",
+          title: "Clear Session Snapshots",
+          category: "Lingr",
+        },
+      ],
+    );
   });
 });

@@ -1,27 +1,263 @@
 // Activate / deactivate, wiring only.
 import * as vscode from "vscode";
+import { choosePalette, type ThemeKind } from "../core/palette";
+import type { Settings } from "../core/settings";
 import { ensureStoreIgnored } from "../core/snapshots/gitignore";
-import { storeFor, watchWorkspace } from "./events";
+import type { Mark } from "../core/surface/marks";
+import { PEEK_SCHEME, RemovedLines, SHOW_REMOVED } from "./codelens";
+import { Decorations, type IncomingStyle } from "./decorations";
+import { watchWorkspace } from "./events";
+import { Folders, storeFor } from "./folders";
+import { loadSettings, SECTION, updateSetting } from "./settings";
+import { StatusBar, TOGGLE } from "./statusBar";
+import { type RefreshEvent, Surface } from "./surface";
 
 const CLEAR_COMMAND = "lingr.clearSessionSnapshots";
+const SET_LOOKBACK = "lingr.setLookback";
 const DELETE = "Delete";
+/** How often the `time` palette checks whether day or night has started (AC-10.3). */
+const CLOCK_MS = 60_000;
 
-export function activate(context: vscode.ExtensionContext): void {
+/** What Lingr shows, for its integration and performance tests. */
+export interface LingrApi {
+  readonly onDidRefresh: vscode.Event<RefreshEvent>;
+  shown(uri: vscode.Uri): { incoming: readonly number[]; marks: readonly Mark[] } | undefined;
+  /** The incoming lines set on a visible editor of `uri`. */
+  decorated(uri: vscode.Uri): readonly number[] | undefined;
+  incomingStyle(): IncomingStyle;
+  statusBar(): { text: string; tooltip: string; command: string | undefined };
+  /** Warnings shown to the user this session. */
+  warnings(): readonly string[];
+}
+
+export function activate(context: vscode.ExtensionContext): LingrApi {
+  let settings = loadSettings().settings;
+  const warnings: string[] = [];
+  const warned = new Set<string>();
+  const warnClamped = (clamped: readonly string[]): void => {
+    for (const key of clamped) {
+      const value = JSON.stringify(vscode.workspace.getConfiguration(SECTION).get(key));
+      if (warned.has(`${key}=${value}`)) continue;
+      warned.add(`${key}=${value}`);
+      const message = clampMessage(key, settings);
+      warnings.push(message);
+      void vscode.window.showWarningMessage(message);
+    }
+  };
+  warnClamped(loadSettings().clamped);
+
+  const folders = new Folders({
+    enabled: () => settings.enabled,
+    recorded: (file) => {
+      void surface.refreshVisible("disk", (document) => document.uri.fsPath === file);
+    },
+    gitChanged: (folder) => {
+      void surface.refreshVisible(
+        "git",
+        (document) => folder.pathOf(document.uri.fsPath) !== undefined,
+      );
+    },
+    exclude: (folder) => loadSettings(folder).settings.exclude,
+    report,
+  });
+  const decorations = new Decorations(paletteFor(settings));
+  const lenses = new RemovedLines({ marks: (uri) => surface.marks(uri) });
+  const surface: Surface = new Surface({
+    folders,
+    decorations,
+    lenses,
+    settings: () => settings,
+    report,
+  });
+  const statusBar = new StatusBar();
+  statusBar.update(settings.enabled);
+
+  let clock: ReturnType<typeof setInterval> | undefined;
+  const repaint = (): void => {
+    decorations.setPalette(paletteFor(settings));
+    clearInterval(clock);
+    clock =
+      settings.theme === "time"
+        ? setInterval(() => {
+            decorations.setPalette(paletteFor(settings));
+          }, CLOCK_MS)
+        : undefined;
+  };
+  repaint();
+
   context.subscriptions.push(
-    vscode.commands.registerCommand(CLEAR_COMMAND, () => guarded(clearSnapshots)),
+    folders,
+    decorations,
+    lenses,
+    surface,
+    statusBar,
+    new vscode.Disposable(() => {
+      clearInterval(clock);
+    }),
+    vscode.languages.registerCodeLensProvider({ scheme: "file" }, lenses),
+    vscode.languages.registerHoverProvider({ scheme: "file" }, lenses),
+    vscode.workspace.registerTextDocumentContentProvider(PEEK_SCHEME, lenses),
+    vscode.commands.registerCommand(CLEAR_COMMAND, () =>
+      guarded(async () => {
+        if (await clearSnapshots()) await surface.refreshVisible("clear");
+      }),
+    ),
+    vscode.commands.registerCommand(TOGGLE, () =>
+      guarded(() => updateSetting("enabled", !settings.enabled)),
+    ),
+    vscode.commands.registerCommand(SET_LOOKBACK, () => guarded(setLookback)),
+    vscode.commands.registerCommand(SHOW_REMOVED, (uri: vscode.Uri, line: number) =>
+      guarded(() => lenses.show(uri, line)),
+    ),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration(SECTION)) return;
+      const before = settings;
+      const read = loadSettings();
+      settings = read.settings;
+      warnClamped(read.clamped);
+      statusBar.update(settings.enabled);
+      repaint();
+      if (!settings.enabled) surface.clear();
+      else if (!before.enabled) void surface.refreshVisible("toggle");
+      else if (
+        before.sessionLookbackMinutes !== settings.sessionLookbackMinutes ||
+        before.commitLookback !== settings.commitLookback
+      ) {
+        void surface.refreshVisible("settings");
+      }
+    }),
+    vscode.window.onDidChangeActiveColorTheme(repaint),
+    vscode.window.onDidChangeVisibleTextEditors(() => {
+      if (settings.enabled) surface.editorsChanged();
+    }),
+    vscode.workspace.onDidCloseTextDocument((document) => {
+      surface.forget(document);
+    }),
   );
-  watchWorkspace(context);
+  watchWorkspace(context, {
+    folders,
+    enabled: () => settings.enabled,
+    saved: (document) => void surface.refresh(document, "save"),
+    report,
+  });
+  if (settings.enabled) surface.editorsChanged();
   // Runs after activation returns, so it never delays startup (P-7).
   void guarded(() =>
     ignoreStores(localFolders(), (message) => {
       void vscode.window.showInformationMessage(message);
     }),
   );
+
+  return {
+    onDidRefresh: surface.onDidRefresh,
+    shown: (uri) => surface.shown(uri),
+    decorated: (uri) => decorations.applied(uri),
+    incomingStyle: () => decorations.style,
+    statusBar: () => statusBar.state,
+    warnings: () => warnings,
+  };
 }
 
 export function deactivate(): void {
   // Everything is released through context.subscriptions.
 }
+
+const THEME_KINDS: Record<vscode.ColorThemeKind, ThemeKind> = {
+  [vscode.ColorThemeKind.Light]: "light",
+  [vscode.ColorThemeKind.Dark]: "dark",
+  [vscode.ColorThemeKind.HighContrast]: "highContrast",
+  [vscode.ColorThemeKind.HighContrastLight]: "highContrastLight",
+};
+
+function paletteFor(settings: Settings) {
+  const now = new Date();
+  return choosePalette({
+    theme: settings.theme,
+    kind: THEME_KINDS[vscode.window.activeColorTheme.kind],
+    minute: now.getHours() * 60 + now.getMinutes(),
+    dayStart: settings.dayStart,
+    nightStart: settings.nightStart,
+  });
+}
+
+function clampMessage(key: string, settings: Settings): string {
+  return key === "commitLookback"
+    ? `Lingr: lingr.commitLookback must be between 0 and 10; using ${String(settings.commitLookback)}.`
+    : `Lingr: lingr.sessionLookbackMinutes must be between 0 and 1440; using ${String(settings.sessionLookbackMinutes)}.`;
+}
+
+interface Choice<T> extends vscode.QuickPickItem {
+  value: T;
+}
+
+/** A quick pick with `active` highlighted; undefined when dismissed. */
+function pick<T>(
+  items: readonly Choice<T>[],
+  placeholder: string,
+  active?: Choice<T>,
+): Promise<Choice<T> | undefined> {
+  return new Promise((done) => {
+    const quickPick = vscode.window.createQuickPick<Choice<T>>();
+    quickPick.items = items;
+    quickPick.placeholder = placeholder;
+    if (active !== undefined) quickPick.activeItems = [active];
+    quickPick.onDidAccept(() => {
+      done(quickPick.selectedItems[0] ?? quickPick.activeItems[0]);
+      quickPick.hide();
+    });
+    quickPick.onDidHide(() => {
+      done(undefined);
+      quickPick.dispose();
+    });
+    quickPick.show();
+  });
+}
+
+const SESSION_CHOICES = [0, 15, 30, 60, 120, 240, 480, 1440];
+const COMMIT_CHOICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+/** AC-6.4: Lingr: Set Look-back, a quick pick for both look-backs. */
+async function setLookback(): Promise<void> {
+  const { sessionLookbackMinutes, commitLookback } = loadSettings().settings;
+  const which = await pick<"sessionLookbackMinutes" | "commitLookback">(
+    [
+      {
+        label: "Session look-back",
+        description: `${String(sessionLookbackMinutes)} min`,
+        detail: "How many minutes of saves show session ghosts (0 hides them)",
+        value: "sessionLookbackMinutes",
+      },
+      {
+        label: "Commit look-back",
+        description: commits(commitLookback),
+        detail: "How many recent commits show commit ghosts (0 hides them)",
+        value: "commitLookback",
+      },
+    ],
+    "Which look-back do you want to set?",
+  );
+  if (which === undefined) return;
+  const session = which.value === "sessionLookbackMinutes";
+  const current = session ? sessionLookbackMinutes : commitLookback;
+  const values = session ? SESSION_CHOICES : COMMIT_CHOICES;
+  const choices: Choice<number>[] = [...new Set([...values, current])]
+    .sort((a, b) => a - b)
+    .map((value) => ({
+      label: session ? `${String(value)} min` : commits(value),
+      description: value === current ? "current" : undefined,
+      value,
+    }));
+  const chosen = await pick(
+    choices,
+    session ? "Show session ghosts from the last…" : "Show commit ghosts from the last…",
+    choices.find((choice) => choice.value === current),
+  );
+  if (chosen !== undefined && chosen.value !== current) {
+    await updateSetting(which.value, chosen.value);
+  }
+}
+
+const commits = (count: number): string => `${String(count)} commit${count === 1 ? "" : "s"}`;
 
 /**
  * AC-12.2, S-6: lists `.lingr/` in each folder's .gitignore, and tells the user once, the
@@ -38,14 +274,15 @@ export async function ignoreStores(
 }
 
 /** AC-12.4: deletes every snapshot in the workspace once the user confirms. */
-async function clearSnapshots(): Promise<void> {
+async function clearSnapshots(): Promise<boolean> {
   const answer = await vscode.window.showWarningMessage(
     "Delete all Lingr session snapshots in this workspace? Session ghosts stay hidden until the next save.",
     { modal: true },
     DELETE,
   );
-  if (answer !== DELETE) return;
+  if (answer !== DELETE) return false;
   await Promise.all(localFolders().map((folder) => storeFor(folder).clear()));
+  return true;
 }
 
 /** Workspace folders on this machine's disk; Lingr keeps no snapshots for remote ones. */
@@ -60,6 +297,10 @@ async function guarded(action: () => Promise<void>): Promise<void> {
   try {
     await action();
   } catch (error) {
-    console.error("Lingr:", error);
+    report(error);
   }
+}
+
+function report(error: unknown): void {
+  console.error("Lingr:", error);
 }

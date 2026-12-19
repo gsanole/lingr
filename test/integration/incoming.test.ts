@@ -1,5 +1,73 @@
+import * as assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { PALETTES } from "../../src/core/palette";
+import type { LingrApi } from "../../src/vscode/extension";
+import type { RefreshEvent } from "../../src/vscode/surface";
+import {
+  activateLingr,
+  closeAll,
+  commit,
+  inWorkspace,
+  open,
+  setTextAndSave,
+  untilIncoming,
+} from "./workspace";
+
 suite("FR-1 Incoming lines", () => {
-  test("AC-1.1: a line added since HEAD shows the incoming highlight (gutter bar and tint)");
-  test("AC-1.2: committing an incoming line removes its highlight within budget");
-  test("AC-1.3: every line of an untracked new file shows as incoming");
+  let lingr: LingrApi;
+  suiteSetup(async () => {
+    lingr = await activateLingr();
+  });
+  teardown(closeAll);
+
+  test("AC-1.1: a line added since HEAD shows the incoming highlight (gutter bar and tint)", async () => {
+    const editor = await open("incoming/added.py");
+    await setTextAndSave(editor, "a\nb\nc\n");
+
+    await untilIncoming(lingr, editor.document.uri, [1]);
+
+    const style = lingr.incomingStyle();
+    assert.ok(style.palette === "light" || style.palette === "dark");
+    assert.equal(style.bar, PALETTES[style.palette].incoming);
+    assert.equal(style.tint, `${PALETTES[style.palette].incoming}14`);
+  });
+
+  test("AC-1.2: committing an incoming line removes its highlight within budget", async () => {
+    const editor = await open("incoming/commit.py");
+    await setTextAndSave(editor, "a\nb\nc\n");
+    await untilIncoming(lingr, editor.document.uri, [1]);
+    const refreshes: RefreshEvent[] = [];
+    const listener = lingr.onDidRefresh((event) => {
+      if (event.uri === editor.document.uri.toString()) refreshes.push(event);
+    });
+
+    try {
+      await commit(["incoming/commit.py"], "Add b");
+      await untilIncoming(lingr, editor.document.uri, []);
+    } finally {
+      listener.dispose();
+    }
+
+    const last = refreshes.at(-1);
+    assert.ok(last, "the commit made Lingr work the file out again");
+    assert.ok(last.ms <= 200, `updating after the commit took ${last.ms.toFixed(1)} ms`);
+  });
+
+  test("AC-1.3: every line of an untracked new file shows as incoming", async () => {
+    await writeFile(inWorkspace("incoming/new.py"), "x\ny\nz\n");
+
+    const editor = await open("incoming/new.py");
+
+    await untilIncoming(lingr, editor.document.uri, [0, 1, 2]);
+  });
+
+  test("AC-1.3: a file git ignores shows nothing as incoming", async () => {
+    await writeFile(inWorkspace(".git/info/exclude"), "*.log\n");
+    await writeFile(inWorkspace("incoming/build.log"), "built\n");
+
+    const editor = await open("incoming/build.log");
+
+    // Painted with no lines: Lingr worked the file out and found nothing incoming.
+    await untilIncoming(lingr, editor.document.uri, []);
+  });
 });

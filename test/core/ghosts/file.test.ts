@@ -105,3 +105,46 @@ describe("FR-3, FR-4 Ghosts of one file", () => {
     }
   });
 });
+
+describe("P-4 Ghosts of one file: git reads", () => {
+  test("P-4: with HEAD known from a cache, a save with nothing new to read runs no git", async () => {
+    const { dir } = await repo(
+      fixture().commit("a.py", "x\ny\nz\n").commit("a.py", "x\nz\n", { message: "Drop y" }),
+    );
+    const store = new SnapshotStore(dir);
+    const real = gitRunner({ gitPath: "git", cwd: dir });
+    const calls: string[][] = [];
+    const git = (args: readonly string[]) => {
+      calls.push([...args]);
+      return real(args);
+    };
+    const head = (await real(["rev-parse", "HEAD"])).trim();
+    const commits = { git, reader: new CommitReader(git), head: () => Promise.resolve(head) };
+    const request = { ...options, store, commits, path: "a.py", current: "x\nz\n" };
+
+    const first = await fileGhosts(request);
+    const readsForFirst = calls.length;
+    const second = await fileGhosts(request);
+
+    expect(first.map((ghost) => ghost.text)).toEqual(["y"]);
+    expect(second).toEqual(first);
+    expect(calls.some((args) => args[0] === "rev-parse")).toBe(false);
+    expect(calls).toHaveLength(readsForFirst);
+  });
+
+  test("P-4: a cache that knows there is no HEAD yet means no commit ghosts", async () => {
+    const { dir } = await repo(fixture().write("a.py", "a\n"));
+    const git = gitRunner({ gitPath: "git", cwd: dir });
+    const commits = { git, reader: new CommitReader(git), head: () => Promise.resolve(undefined) };
+
+    const ghosts = await fileGhosts({
+      ...options,
+      store: new SnapshotStore(dir),
+      commits,
+      path: "a.py",
+      current: "a\n",
+    });
+
+    expect(ghosts).toEqual([]);
+  });
+});
