@@ -16,13 +16,26 @@ import {
   untilWatcherLive,
 } from "./workspace";
 
-/** Writes each text in turn to the file, `gapMs` apart, as an agent streaming edits does. */
-async function burst(path: string, texts: readonly string[], gapMs: number): Promise<void> {
+/**
+ * Writes each text in turn to the file, `gapMs` apart, as an agent streaming edits does.
+ * Resolves with the longest time that actually passed between two writes: the tests run in
+ * the extension host, so a busy host (as at startup) can stretch the gaps.
+ */
+async function burst(path: string, texts: readonly string[], gapMs: number): Promise<number> {
+  let longest = 0;
+  let last: number | undefined;
   for (const text of texts) {
+    const now = performance.now();
+    if (last !== undefined) longest = Math.max(longest, now - last);
+    last = now;
     await writeFile(inWorkspace(path), text);
     await sleep(gapMs);
   }
+  return longest;
 }
+
+/** Below the 300 ms of quiet that ends a batch (D-5), with room for timer jitter. */
+const BURST_GAP_LIMIT_MS = 200;
 
 suite("T-7 Agent replay", () => {
   suiteSetup(async () => {
@@ -32,18 +45,33 @@ suite("T-7 Agent replay", () => {
   teardown(closeAll);
 
   test("T-7: a burst of writes to a file never opened is one External snapshot, after 300 ms of quiet", async () => {
-    const texts = Array.from({ length: 10 }, (_, i) => `start\nstep ${String(i)}\n`);
-    await burst("replay/burst.py", texts, 30);
+    const path = "replay/burst.py";
+    const gaps: number[] = [];
+    // A burst whose writes the host spread more than 200 ms apart is not a burst: it is
+    // written again, up to three times. The first full burst must give exactly one snapshot.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const before = (await history(path)).length;
+      const texts = Array.from(
+        { length: 10 },
+        (_, i) => `start\nattempt ${String(attempt)} step ${String(i)}\n`,
+      );
+      const longest = await burst(path, texts, 30);
+      gaps.push(Math.round(longest));
+      await untilSnapshot(path, texts.at(-1) ?? "", "external");
+      await sleep(1_000);
+      if (longest >= BURST_GAP_LIMIT_MS) continue;
 
-    await untilSnapshot("replay/burst.py", texts.at(-1) ?? "", "external");
-    await sleep(1_000);
-
-    assert.deepEqual(
-      (await history("replay/burst.py")).map(({ text, source }) => ({ text, source })),
-      [
-        { text: "start\n", source: "baseline" },
+      const recorded = (await history(path)).map(({ text, source }) => ({ text, source }));
+      // The file's first snapshot is its HEAD version (D-5), stored with the burst's.
+      const baseline = before === 0 ? [{ text: "start\n", source: "baseline" }] : [];
+      assert.deepEqual(recorded.slice(before), [
+        ...baseline,
         { text: texts.at(-1), source: "external" },
-      ],
+      ]);
+      return;
+    }
+    assert.fail(
+      `no burst kept its writes under ${String(BURST_GAP_LIMIT_MS)} ms apart: ${gaps.join(", ")} ms`,
     );
   });
 

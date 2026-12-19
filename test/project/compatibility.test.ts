@@ -2,6 +2,10 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
+/** A text file with its line endings as LF, as Windows checkouts may turn them into CRLF. */
+const readText = async (path: string): Promise<string> =>
+  (await readFile(path, "utf8")).replaceAll("\r\n", "\n");
+
 interface Manifest {
   engines: { vscode: string };
   activationEvents?: string[];
@@ -38,7 +42,7 @@ describe("NFR-C Compatibility", () => {
   });
 
   test("C-2: each release publishes the same build to the Marketplace and Open VSX", async () => {
-    const release = await readFile(".github/workflows/release.yml", "utf8");
+    const release = await readText(".github/workflows/release.yml");
     // The release runs the full CI first, packages once, and publishes that one file twice.
     expect(release).toMatch(/needs: ci/);
     expect(release.match(/vsce package/g)).toHaveLength(1);
@@ -48,7 +52,7 @@ describe("NFR-C Compatibility", () => {
   });
 
   test("C-3: CI tests Windows, macOS and Linux", async () => {
-    const ci = await readFile(".github/workflows/ci.yml", "utf8");
+    const ci = await readText(".github/workflows/ci.yml");
     expect(ci).toMatch(/os: \[ubuntu-latest, macos-latest, windows-latest\]/);
     expect(ci).toMatch(/run: npm run test:integration/);
   });

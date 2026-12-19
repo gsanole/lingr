@@ -6,6 +6,10 @@ import { describe, expect, test } from "vitest";
 import { checkTraceability, findTestFiles } from "../../scripts/check-traceability";
 import config from "../../vitest.config.mjs";
 
+/** A text file with its line endings as LF, as Windows checkouts may turn them into CRLF. */
+const readText = async (path: string): Promise<string> =>
+  (await readFile(path, "utf8")).replaceAll("\r\n", "\n");
+
 const run = promisify(execFile);
 
 /** Tests in a file: `test(` and `test.each(...)(` calls, todos excluded. */
@@ -53,11 +57,11 @@ describe("NFR-Q Quality and process", () => {
       scripts: Record<string, string>;
     };
     expect(pkg.scripts["test:unit"]).toBe("vitest run --coverage");
-    expect(await readFile(".github/workflows/ci.yml", "utf8")).toMatch(/run: npm run test:unit/);
+    expect(await readText(".github/workflows/ci.yml")).toMatch(/run: npm run test:unit/);
   });
 
   test("Q-4: CI runs type check, lint, unit, integration and performance tests and a dependency scan on every push", async () => {
-    const ci = await readFile(".github/workflows/ci.yml", "utf8");
+    const ci = await readText(".github/workflows/ci.yml");
     expect(ci).toMatch(/^on:\n {2}push:\n/m);
     for (const step of [
       "npm run typecheck",
@@ -70,7 +74,7 @@ describe("NFR-Q Quality and process", () => {
     }
     // Performance tests run with the others: test/perf under Vitest, *.vscode.test.ts in VS Code.
     expect(config.test?.include).toEqual(["test/**/*.test.ts"]);
-    expect(await readFile("esbuild.mjs", "utf8")).toContain('file.endsWith(".vscode.test.ts")');
+    expect(await readText("esbuild.mjs")).toContain('file.endsWith(".vscode.test.ts")');
     expect((await readdir("test/perf")).length).toBeGreaterThan(0);
   });
 
