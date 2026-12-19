@@ -34,3 +34,12 @@ export function gitRunner({ gitPath, cwd }: GitRunnerOptions): Git {
     return stdout;
   };
 }
+
+/**
+ * D-1: use the git that VS Code's built-in git extension found, when it reports a path;
+ * otherwise `git` on the PATH.
+ */
+export function resolveGitPath(fromExtension: string | undefined): string {
+  const path = fromExtension?.trim();
+  return path === undefined || path === "" ? "git" : path;
+}
