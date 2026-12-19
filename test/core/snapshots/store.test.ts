@@ -215,6 +215,60 @@ describe("FR-12 Snapshot store", () => {
     expect(await timesOf("a.py")).toEqual([NOW]);
   });
 
+  test("AC-3.1: the store gives back a file's snapshots, oldest first, with their sources", async () => {
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "one\ntwo\n", { time: 1, source: "you" });
+    await store.write("a.py", "one\n", { time: 2, source: "external" });
+    await store.write("b.py", "other\n", { time: 3, source: "you" });
+
+    expect(await store.history("a.py")).toEqual([
+      { text: "one\ntwo\n", time: 1, source: "you" },
+      { text: "one\n", time: 2, source: "external" },
+    ]);
+    expect(await store.history("missing.py")).toEqual([]);
+  });
+
+  test("AC-3.1: a snapshot whose object is missing is left out of the history", async () => {
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "lost\n", { time: 1, source: "you" });
+    await store.write("a.py", "kept\n", { time: 2, source: "you" });
+    await rm(join(root, ".lingr", "objects", `${sha256("lost\n")}.gz`));
+
+    expect(await store.history("a.py")).toEqual([{ text: "kept\n", time: 2, source: "you" }]);
+  });
+
+  test("AC-3.1: a file's first snapshot is preceded by its git HEAD version as a baseline", async () => {
+    const store = new SnapshotStore(root);
+    const baseline = (): Promise<string | undefined> => Promise.resolve("a\nb\n");
+
+    await store.write("a.py", "a\n", { time: 5, source: "external", baseline });
+    await store.write("a.py", "a\nc\n", { time: 6, source: "you", baseline });
+
+    expect(await store.history("a.py")).toEqual([
+      { text: "a\nb\n", time: 5, source: "baseline" },
+      { text: "a\n", time: 5, source: "external" },
+      { text: "a\nc\n", time: 6, source: "you" },
+    ]);
+  });
+
+  test("AC-3.1: a file with no HEAD version, or saved unchanged from it, has one snapshot", async () => {
+    const store = new SnapshotStore(root);
+
+    await store.write("new.py", "x\n", {
+      time: 1,
+      source: "you",
+      baseline: () => Promise.resolve(undefined),
+    });
+    await store.write("same.py", "y\n", {
+      time: 2,
+      source: "you",
+      baseline: () => Promise.resolve("y\n"),
+    });
+
+    expect(await store.history("new.py")).toEqual([{ text: "x\n", time: 1, source: "you" }]);
+    expect(await store.history("same.py")).toEqual([{ text: "y\n", time: 2, source: "baseline" }]);
+  });
+
   test("AC-12.4: clearing deletes every snapshot", async () => {
     const store = new SnapshotStore(root);
     await store.write("a.py", "one\n", { time: NOW, source: "you" });
