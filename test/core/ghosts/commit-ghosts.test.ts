@@ -46,10 +46,17 @@ describe("FR-4 Commit ghosts (logic on version lists)", () => {
     expect(commitGhosts(history, "n\na\nb\n", 2).map((g) => g.anchor)).toEqual([1]);
   });
 
-  test.todo(
-    "AC-4.2: a line removed 3 commits back is hidden at look-back 2 and shown as -3 at look-back 3",
-  );
-  test.todo("AC-4.3: a look-back of 0 shows no commit ghosts");
+  test("AC-4.2: a line removed 3 commits back is hidden at look-back 2 and shown as -3 at look-back 3", () => {
+    // L is removed by commit 1 (age 3), M by commit 2 (age 2), N by commit 3 (age 1).
+    const versions = ["a L b M c N", "a b M c N", "a b c N", "a b c"];
+    expect(ghostsOf(2, ...versions)).toEqual(["M@1-2", "N@2-1"]);
+    expect(ghostsOf(3, ...versions)).toEqual(["L@0-3", "M@1-2", "N@2-1"]);
+    expect(ghostsOf(10, ...versions)).toEqual(["L@0-3", "M@1-2", "N@2-1"]);
+  });
+  test("AC-4.3: a look-back of 0 shows no commit ghosts", () => {
+    expect(ghostsOf(0, "a L b", "a b", "a")).toEqual([]);
+    expect(ghostsOf(1, "a L b", "a b", "a")).toEqual(["b@0-1"]);
+  });
   // The base version's own removals are unknown: it only starts the chain.
   test("AC-4.1: the oldest version only starts the chain", () => {
     expect(ghostsOf(2, "a b")).toEqual([]);
