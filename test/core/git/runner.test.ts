@@ -12,6 +12,16 @@ describe("Git runner (D-1)", () => {
     expect(resolveGitPath("   ")).toBe("git");
   });
 
+  test("C-5: the git path can be looked up each time git runs", async () => {
+    let path = "lingr-no-such-git";
+    const git = gitRunner({ gitPath: () => path, cwd: process.cwd() });
+    await expect(git(["--version"])).rejects.toThrow();
+
+    path = "git";
+
+    expect(await git(["--version"])).toMatch(/^git version /);
+  });
+
   test("C-5: the runner reports a missing git as an error instead of crashing", async () => {
     const git = gitRunner({ gitPath: "lingr-no-such-git", cwd: process.cwd() });
     await expect(git(["--version"])).rejects.toThrow();
