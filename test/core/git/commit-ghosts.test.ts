@@ -121,6 +121,27 @@ describe("FR-4 Commit ghosts", () => {
     );
     expect((await ghostsIn(repo, "lib/b.py", 2)).map(label)).toEqual(["L@0-2", "f@4-1"]);
   });
+
+  test("AC-4.4: a new file like one that still exists is not followed into the other file", async () => {
+    // git log --follow lists a new file as a copy of a similar file, and goes on through that
+    // file's history. Only a rename is followed: the copy starts the new file's history.
+    const repo = await build(
+      fixture()
+        .commit("a.py", lines("one", "two", "three", "four", "five"))
+        .commit("a.py", lines("one", "two", "three", "four"))
+        .commit("b.py", lines("one", "two", "three"))
+        .commit("b.py", lines("one", "three")),
+    );
+    expect((await ghostsIn(repo, "b.py", 4)).map(label)).toEqual(["two@0-1"]);
+    // An exact copy, with no content change, starts the history too.
+    const exact = await build(
+      fixture()
+        .commit("a.py", lines("one", "two", "gone"))
+        .commit("a.py", lines("one", "two"))
+        .commit("b.py", lines("one", "two")),
+    );
+    expect(await ghostsIn(exact, "b.py", 3)).toEqual([]);
+  });
   test("AC-4.1: lines holding git's separators and a message that looks like a diff are read as text", async () => {
     const odd = "x\x1ey";
     const repo = await build(

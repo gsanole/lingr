@@ -5,5 +5,5 @@
     "moduleResolution": "Bundler",
     "types": ["node", "mocha"]
   },
-  "include": ["test/integration/**/*.ts", "test/**/*.vscode.test.ts"]
+  "include": ["test/integration/**/*.ts", "test/demo/**/*.ts", "test/**/*.vscode.test.ts"]
 }

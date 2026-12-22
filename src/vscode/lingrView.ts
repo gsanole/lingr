@@ -88,6 +88,8 @@ export class LingrView
    */
   #revealOffset = 0;
   readonly #disposables: { dispose(): unknown }[] = [];
+  /** For the tests: the lines each kind of line was last painted on, by view URI. */
+  readonly #painted = new Map<string, Painted>();
   /** For the tests: lines whose attribution a click showed, and header clicks. */
   readonly clicks: { attribution: number[]; lookback: number } = { attribution: [], lookback: 0 };
 
@@ -158,7 +160,13 @@ export class LingrView
       sessionLookbackMinutes: settings.sessionLookbackMinutes,
       commitLookback: settings.commitLookback,
     });
+    const previous = this.#docs.get(uri.toString());
     this.#docs.set(uri.toString(), doc);
+    // VS Code reports a change only when the text changes. A line can change kind and keep
+    // its text, as when a line in the file starts being removed: such a view is painted now.
+    if (previous?.text === doc.text) {
+      for (const editor of this.#editorsOf(uri)) this.#paint(editor);
+    }
     return doc.text;
   }
 
@@ -306,7 +314,18 @@ export class LingrView
   #paint(editor: vscode.TextEditor): void {
     const doc = this.#docs.get(editor.document.uri.toString());
     if (doc === undefined) return;
-    this.#styles.paint(editor, doc, this.#now(), this.#options.settings().sessionLookbackMinutes);
+    const painted = this.#styles.paint(
+      editor,
+      doc,
+      this.#now(),
+      this.#options.settings().sessionLookbackMinutes,
+    );
+    this.#painted.set(editor.document.uri.toString(), painted);
+  }
+
+  /** The lines each kind of line was last painted on in a view, for the tests. */
+  painted(uri: vscode.Uri): Painted | undefined {
+    return this.#painted.get(uri.toString());
   }
 
   #now(): number {
@@ -317,6 +336,7 @@ export class LingrView
     for (const disposable of this.#disposables.splice(0)) disposable.dispose();
     this.#changed.dispose();
     this.#docs.clear();
+    this.#painted.clear();
   }
 }
 
@@ -325,6 +345,9 @@ function barKind(line: { kind: "removing" | "ghost"; mark: { attribution?: { kin
 }
 
 type Kinds = "header" | "incoming" | "removing" | "ghost";
+
+/** The lines each kind of line is painted on. */
+export type Painted = Readonly<Record<Kinds, readonly number[]>>;
 
 /** The view's decoration types for one palette; gutter labels are made as they are needed. */
 class ViewStyles implements vscode.Disposable {
@@ -350,7 +373,7 @@ class ViewStyles implements vscode.Disposable {
     return true;
   }
 
-  paint(editor: vscode.TextEditor, doc: ViewDocument, now: number, lookback: number): void {
+  paint(editor: vscode.TextEditor, doc: ViewDocument, now: number, lookback: number): Painted {
     const ranges: Record<Kinds, vscode.Range[]> = {
       header: [],
       incoming: [],
@@ -383,6 +406,13 @@ class ViewStyles implements vscode.Disposable {
       editor.setDecorations(type, ranges[key]);
     }
     for (const [type, list] of gutters) editor.setDecorations(type, list);
+    const lines = (list: vscode.Range[]) => list.map((range) => range.start.line);
+    return {
+      header: lines(ranges.header),
+      incoming: lines(ranges.incoming),
+      removing: lines(ranges.removing),
+      ghost: lines(ranges.ghost),
+    };
   }
 
   #create(): Record<Kinds, vscode.TextEditorDecorationType> {

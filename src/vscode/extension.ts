@@ -13,6 +13,7 @@ import {
   LingrView,
   OPEN_VIEW,
   VIEW_SCHEME,
+  type Painted,
   type ViewLineReport,
   type ViewStyle,
 } from "./lingrView";
@@ -42,6 +43,8 @@ export interface LingrApi {
   /** What each line of an open Lingr view shows. */
   viewLines(view: vscode.Uri): readonly ViewLineReport[] | undefined;
   viewStyle(): ViewStyle;
+  /** The lines each kind of line was last painted on in an open Lingr view. */
+  viewPainted(view: vscode.Uri): Painted | undefined;
   /** Lines of a Lingr view whose attribution a click showed, and clicks on its header. */
   viewClicks(): { attribution: readonly number[]; lookback: number };
   /** Error messages shown to the user (AC-13.4). */
@@ -209,6 +212,7 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     warnings: () => warnings,
     viewLines: (uri) => view.report(uri),
     viewStyle: () => view.style,
+    viewPainted: (uri) => view.painted(uri),
     viewClicks: () => view.clicks,
     errors: () => errors,
   };
