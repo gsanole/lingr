@@ -338,6 +338,31 @@ describe("FR-12 Snapshot store", () => {
 
     expect(await indexOf("a.py")).toHaveLength(1);
   });
+  test("AC-12.3: the limits hold during a session, not only at the next start", async () => {
+    const limit = 40_000;
+    const store = new SnapshotStore(root, { maxBytes: limit });
+    for (let i = 0; i < 60; i++) {
+      // Random text barely compresses, so each snapshot adds about 2 KB.
+      const text = `${randomBytes(1_500).toString("base64")}\n`;
+      await store.write(`f${String(i % 7)}.py`, text, { time: NOW + i, source: "external" });
+    }
+    await store.history("f0.py");
+
+    expect(await storeSize()).toBeLessThanOrEqual(limit);
+    expect(await timesOf("f3.py")).toContain(NOW + 59 - ((59 - 3) % 7));
+  });
+
+  test("AC-12.3: snapshots that pass 7 days during a session are deleted", async () => {
+    const store = new SnapshotStore(root);
+    await store.write("old.py", "old\n", { time: NOW - 8 * DAY, source: "you" });
+    await store.write("a.py", "one\n", { time: NOW, source: "you" });
+    await store.write("a.py", "two\n", { time: NOW + 2 * 60 * 60_000, source: "you" });
+    await store.history("a.py");
+
+    expect(await timesOf("old.py")).toEqual([]);
+    expect(await timesOf("a.py")).toEqual([NOW, NOW + 2 * 60 * 60_000]);
+  });
+
   test("AC-3.2: history since a time holds the last snapshot before it and every one after", async () => {
     const store = new SnapshotStore(root);
     for (const [text, minutesAgo] of [

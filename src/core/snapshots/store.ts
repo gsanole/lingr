@@ -26,6 +26,8 @@ export const STORE_DIR = ".lingr";
 export const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** AC-12.3: `.lingr/` is kept within 100 MB. */
 export const MAX_BYTES = 100_000_000;
+/** During a session, the age limit is applied again this often (AC-12.3). */
+const PRUNE_EVERY_MS = 60 * 60 * 1000;
 
 const OBJECT_NAME = /^[0-9a-f]{64}\.gz$/;
 
@@ -127,10 +129,19 @@ export class SnapshotStore {
   readonly #dir: string;
   /** Operations run one at a time, so concurrent saves cannot interleave their writes. */
   #queue: Promise<unknown> = Promise.resolve();
+  readonly #maxBytes: number;
+  /** The size of `.lingr/` as the last prune left it plus what was written since. */
+  #size: number | undefined;
+  /** When the last prune ran, in the clock of the snapshots' times. */
+  #pruned: number | undefined;
 
-  /** @param root the workspace folder that holds `.lingr/`. */
-  constructor(root: string) {
+  /**
+   * @param root the workspace folder that holds `.lingr/`.
+   * @param options.maxBytes the size limit kept during the session (AC-12.3).
+   */
+  constructor(root: string, options: { maxBytes?: number } = {}) {
     this.#dir = join(root, STORE_DIR);
+    this.#maxBytes = options.maxBytes ?? MAX_BYTES;
   }
 
   /**
@@ -156,6 +167,13 @@ export class SnapshotStore {
         }
       }
       await this.#append(path, text, bytes, { time: options.time, source: options.source });
+      // AC-12.3: the limits hold all session long, not only from the next start. The prune is
+      // queued after this write, which does not wait for it.
+      const due =
+        this.#pruned === undefined ||
+        options.time - this.#pruned >= PRUNE_EVERY_MS ||
+        (this.#size ?? 0) > this.#maxBytes;
+      if (due) void this.prune({ now: options.time }).catch(() => undefined);
     });
   }
 
@@ -168,8 +186,9 @@ export class SnapshotStore {
   ): Promise<void> {
     const hash = sha256(bytes);
     if (parseIndex(text).at(-1)?.hash === hash) return;
-    await this.#writeObject(hash, bytes);
+    const objectBytes = await this.#writeObject(hash, bytes);
     const entry: IndexEntry = { time, hash, source };
+    if (this.#size !== undefined) this.#size += objectBytes + lineBytes(entry);
     // Start on a new line if a crash cut the last one short, so this entry stays readable.
     const separator = text === "" || text.endsWith("\n") ? "" : "\n";
     await mkdir(join(this.#dir, "index"), { recursive: true });
@@ -211,7 +230,7 @@ export class SnapshotStore {
   prune(options: PruneOptions): Promise<void> {
     return this.#serial(async () => {
       await this.#checkFolders();
-      const { now, maxAgeMs = MAX_AGE_MS, maxBytes = MAX_BYTES } = options;
+      const { now, maxAgeMs = MAX_AGE_MS, maxBytes = this.#maxBytes } = options;
       const indexDir = join(this.#dir, "index");
       const objectDir = join(this.#dir, "objects");
       const objectSizes = new Map<string, number>();
@@ -247,6 +266,8 @@ export class SnapshotStore {
         if (left === 0) size -= objectSizes.get(entry.hash) ?? 0;
       }
       const keep = new Set(kept.slice(dropped));
+      this.#size = size;
+      this.#pruned = now;
 
       for (const { name, entries } of files) {
         const remaining = entries.filter((entry) => keep.has(entry));
@@ -271,6 +292,7 @@ export class SnapshotStore {
       await this.#checkFolders();
       await rm(join(this.#dir, "index"), { recursive: true, force: true });
       await rm(join(this.#dir, "objects"), { recursive: true, force: true });
+      this.#size = 0;
     });
   }
 
@@ -294,12 +316,15 @@ export class SnapshotStore {
     return join(this.#dir, "index", `${sha256(path)}.jsonl`);
   }
 
-  async #writeObject(hash: string, bytes: Uint8Array): Promise<void> {
+  /** Stores the object unless it is there already; returns the bytes it added. */
+  async #writeObject(hash: string, bytes: Uint8Array): Promise<number> {
     const objects = join(this.#dir, "objects");
     const target = join(objects, `${hash}.gz`);
-    if (await exists(target)) return;
+    if (await exists(target)) return 0;
     await mkdir(objects, { recursive: true });
-    await replaceFile(target, await gzip(bytes));
+    const zipped = await gzip(bytes);
+    await replaceFile(target, zipped);
+    return zipped.length;
   }
 
   #serial<T>(operation: () => Promise<T>): Promise<T> {
