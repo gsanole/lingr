@@ -28,6 +28,14 @@ suite("FR-13 Edge cases", () => {
   });
   teardown(closeAll);
 
+  test("AC-13.5: an unchanged file that starts with a byte-order mark shows no changes", async () => {
+    const editor = await open("edge/bom.py");
+    await until(() => Promise.resolve(lingr.shown(editor.document.uri) !== undefined));
+
+    assert.deepEqual(lingr.shown(editor.document.uri)?.incoming, []);
+    assert.deepEqual(lingr.shown(editor.document.uri)?.marks, []);
+  });
+
   test("AC-13.1: outside a git repository, git features are off, session ghosts work and the status bar says No git repo", async () => {
     const editor = await openFile(inFolder("plain", "plain.py"));
     const uri = editor.document.uri;

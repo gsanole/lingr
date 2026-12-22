@@ -70,7 +70,7 @@ suite("FR-12 Snapshot store: workspace", () => {
     }
   });
 
-  test("AC-12.2, S-6: a folder added to the workspace later gets .lingr/ in its .gitignore", async () => {
+  test("S-6: a folder added to the workspace later gets .lingr/ in its .gitignore", async () => {
     const repo = await fixture().commit("app.py", "print(1)\n").build();
     const count = vscode.workspace.workspaceFolders?.length ?? 0;
     try {

@@ -149,7 +149,7 @@ describe("S-2 to S-5 What is snapshotted", () => {
   });
 
   describe("S-2 while git fails, so session ghosts still work (AC-13.4)", () => {
-    test("files .gitignore ignores are not snapshotted; others are", async () => {
+    test("S-2: files .gitignore ignores are not snapshotted; others are", async () => {
       const repo = await build(
         fixture()
           .commit(".gitignore", "build/\n*.log\n/local.cfg\nsecret-notes.txt\n")
@@ -176,7 +176,7 @@ describe("S-2 to S-5 What is snapshotted", () => {
       expect(await check("docs/secret-notes.txt")).toBe("ignored");
     });
 
-    test("nested .gitignore files, folder-only patterns, ** and .git/info/exclude apply", async () => {
+    test("S-2: nested .gitignore files, folder-only patterns, ** and .git/info/exclude apply", async () => {
       const repo = await build(
         fixture()
           .commit("app/.gitignore", "cache/\n**/tmp/*.txt\nconfig/*.json\n")
@@ -202,7 +202,7 @@ describe("S-2 to S-5 What is snapshotted", () => {
       expect(await check("local.txt")).toBe("ignored");
     });
 
-    test("a pattern that re-includes a file (!) is not applied, so the file stays ignored", async () => {
+    test("S-2: a pattern that re-includes a file (!) is not applied, so the file stays ignored", async () => {
       const repo = await build(
         fixture().commit(".gitignore", "*.log\n!keep.log\n").write("keep.log", "maybe\n"),
       );
@@ -210,7 +210,7 @@ describe("S-2 to S-5 What is snapshotted", () => {
       expect(reason(await readEligible(gitFailed(repo.dir), "keep.log"))).toBe("ignored");
     });
 
-    test("a workspace below the repository's top follows the .gitignore files above it", async () => {
+    test("S-2: a workspace below the repository's top follows the .gitignore files above it", async () => {
       const repo = await build(
         fixture()
           .commit(".gitignore", "*.secret\nsub/generated/\n")
@@ -227,6 +227,36 @@ describe("S-2 to S-5 What is snapshotted", () => {
       expect(await check("key.secret")).toBe("ignored");
       expect(await check("generated/out.py")).toBe("ignored");
     });
+  });
+
+  test("S-2: while git fails, comments, blank lines, escapes and trailing spaces follow git's rules", async () => {
+    const repo = await build(
+      fixture()
+        .commit(".gitignore", "# notes.txt\n\n\\#hash.txt\nspaced.txt   \n")
+        .write("notes.txt", "a comment is not a pattern\n")
+        .write("#hash.txt", "ignored\n")
+        .write("spaced.txt", "ignored\n"),
+    );
+    const workspace = gitFailed(repo.dir);
+
+    expect(reason(await readEligible(workspace, "notes.txt"))).toBe("eligible");
+    expect(reason(await readEligible(workspace, "#hash.txt"))).toBe("ignored");
+    expect(reason(await readEligible(workspace, "spaced.txt"))).toBe("ignored");
+  });
+
+  test("S-2: while git fails, a name pattern matches at any depth and a folder pattern hides all below", async () => {
+    const repo = await build(
+      fixture()
+        .commit(".gitignore", "node_modules\n*.tmp\n")
+        .write("a/b/node_modules/pkg/index.js", "ignored\n")
+        .write("a/b/c.tmp", "ignored\n")
+        .write("a/b/c.py", "kept\n"),
+    );
+    const workspace = gitFailed(repo.dir);
+
+    expect(reason(await readEligible(workspace, "a/b/node_modules/pkg/index.js"))).toBe("ignored");
+    expect(reason(await readEligible(workspace, "a/b/c.tmp"))).toBe("ignored");
+    expect(reason(await readEligible(workspace, "a/b/c.py"))).toBe("eligible");
   });
 
   test("S-2: outside a git repository, no file is ignored by git", async () => {

@@ -201,7 +201,7 @@ suite("FR-9 Lingr view", () => {
     assert.match(text, /Being removed, not committed yet · You or in-editor tool · just now/);
   });
 
-  test("FR-9: the view follows changes on disk while its source's tab is hidden", async () => {
+  test("AC-9.2: the view follows changes on disk while its source's tab is hidden", async () => {
     await untilWatcherLive();
     const { view } = await openView("view/hidden.py");
     const body = (lines: string[]): string => lines.slice(1).join("\n");

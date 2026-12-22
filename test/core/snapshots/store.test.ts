@@ -351,7 +351,7 @@ describe("FR-12 Snapshot store", () => {
     });
 
     for (const linked of ["objects", "index"]) {
-      test(`.lingr/${linked} linked outside: pruning and writing leave the other folder alone`, async () => {
+      test(`AC-12.3: .lingr/${linked} linked outside: pruning and writing leave the other folder alone`, async () => {
         await mkdir(join(root, ".lingr"));
         await symlink(outside, join(root, ".lingr", linked), DIR_LINK);
         const store = new SnapshotStore(root);
@@ -366,7 +366,7 @@ describe("FR-12 Snapshot store", () => {
       });
     }
 
-    test(".lingr itself linked outside: nothing is written or deleted there", async () => {
+    test("AC-12.1: .lingr itself linked outside: nothing is written or deleted there", async () => {
       await mkdir(join(outside, "index"));
       await writeFile(join(outside, "index", "notes.txt"), "notes");
       await symlink(outside, join(root, ".lingr"), DIR_LINK);
@@ -381,7 +381,7 @@ describe("FR-12 Snapshot store", () => {
 
     // Linking a file needs extra rights on Windows; git checks such links out as plain files there.
     test.skipIf(process.platform === "win32")(
-      "an index file linked outside is not appended to",
+      "AC-12.1: an index file linked outside is not appended to",
       async () => {
         await mkdir(join(root, ".lingr", "index"), { recursive: true });
         await symlink(

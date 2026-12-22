@@ -80,7 +80,7 @@ suite("FR-1 Incoming lines", () => {
     await untilIncoming(lingr, editor.document.uri, []);
   });
 
-  test("AC-1.1, AC-2.1: discarding unsaved edits clears what Lingr showed for them", async () => {
+  test("AC-1.1: discarding unsaved edits clears what Lingr showed for them", async () => {
     const editor = await open("incoming/revert.py");
     await setText(editor, "a\nnew\n");
     // Coming back to the file works out its unsaved text.
