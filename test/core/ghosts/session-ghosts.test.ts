@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { combineGhosts } from "../../../src/core/ghosts/combine";
 import { commitGhosts } from "../../../src/core/ghosts/commits";
-import { sessionGhosts, type Snapshot } from "../../../src/core/ghosts/session";
+import { sessionGhosts, sessionGhostsEnd, type Snapshot } from "../../../src/core/ghosts/session";
 import type { Ghost } from "../../../src/core/model";
 
 const MINUTE = 60_000;
@@ -25,6 +25,31 @@ describe("FR-3 Session ghosts", () => {
         attribution: { kind: "session", source: "external" },
       },
     ]);
+  });
+
+  test("AC-3.2: the first session ghost to pass the look-back says when to look again", () => {
+    const snapshots = [snap("a L M N b", 50), snap("a M N b", 40), snap("a b", 10)];
+    const ghosts = sessionGhosts(snapshots, "a\nb\n", { now: NOW, lookbackMinutes: 60 });
+    const commit: Ghost = {
+      text: "C",
+      anchor: 0,
+      removedAt: NOW - 600 * MINUTE,
+      attribution: {
+        kind: "commit",
+        commit: {
+          hash: "abc1234abc1234",
+          shortHash: "abc1234",
+          author: "A",
+          date: NOW - 600 * MINUTE,
+          message: "old",
+        },
+        age: 1,
+      },
+    };
+
+    expect(sessionGhostsEnd([...ghosts, commit], 60)).toBe(NOW + 20 * MINUTE);
+    expect(sessionGhostsEnd([commit], 60)).toBeUndefined();
+    expect(sessionGhostsEnd([], 60)).toBeUndefined();
   });
 
   test("AC-3.1: each removing snapshot labels its own ghosts, placed in the current file", () => {

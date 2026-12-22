@@ -1,6 +1,8 @@
 import * as assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import * as vscode from "vscode";
+import { fixture } from "../helpers/fixture";
 import type { LingrApi } from "../../src/vscode/extension";
 import {
   activateLingr,
@@ -27,6 +29,58 @@ suite("FR-13 Edge cases", () => {
     await untilWatcherLive();
   });
   teardown(closeAll);
+
+  test("AC-13.3: a file another tool makes over 10,000 lines is skipped in its open editor", async () => {
+    const editor = await open("edge/grow.py");
+    await setTextAndSave(editor, "g1\nnew\ng2\n");
+    await until(() => Promise.resolve(lingr.shown(editor.document.uri)?.incoming.join() === "1"));
+
+    await writeFile(inWorkspace("edge/grow.py"), "g\n".repeat(10_001));
+
+    await until(() => Promise.resolve(lingr.shown(editor.document.uri)?.note?.kind === "too-long"));
+    assert.deepEqual(lingr.shown(editor.document.uri)?.incoming, []);
+    assert.equal(lingr.statusBar().text, "$(history) Lingr · Skipped");
+  });
+
+  test("AC-13.4: git that fails from the start is noticed once it works again", async () => {
+    const repo = await fixture().commit("late.py", "l1\nl2\n").build();
+    const headFile = join(repo.dir, ".git", "HEAD");
+    const head = await readFile(headFile, "utf8");
+    await writeFile(headFile, "not a ref\n");
+    const count = vscode.workspace.workspaceFolders?.length ?? 0;
+    try {
+      assert.ok(
+        vscode.workspace.updateWorkspaceFolders(count, 0, { uri: vscode.Uri.file(repo.dir) }),
+      );
+      const editor = await openFile(join(repo.dir, "late.py"));
+      await setTextAndSave(editor, "l1\nl2\nl3\n");
+      await until(
+        () => Promise.resolve(lingr.shown(editor.document.uri)?.note?.kind === "git-failed"),
+        20_000,
+      );
+
+      await writeFile(headFile, head);
+
+      await until(
+        () => Promise.resolve(lingr.shown(editor.document.uri)?.incoming.join() === "2"),
+        30_000,
+      );
+    } finally {
+      await closeAll();
+      const index = vscode.workspace.workspaceFolders?.findIndex((f) => f.uri.fsPath === repo.dir);
+      if (index !== undefined && index >= 0) vscode.workspace.updateWorkspaceFolders(index, 1);
+      await sleep(500);
+      await repo.cleanup();
+    }
+  });
+
+  test("AC-13.5: an unchanged file that starts with a byte-order mark shows no changes", async () => {
+    const editor = await open("edge/bom.py");
+    await until(() => Promise.resolve(lingr.shown(editor.document.uri) !== undefined));
+
+    assert.deepEqual(lingr.shown(editor.document.uri)?.incoming, []);
+    assert.deepEqual(lingr.shown(editor.document.uri)?.marks, []);
+  });
 
   test("AC-13.1: outside a git repository, git features are off, session ghosts work and the status bar says No git repo", async () => {
     const editor = await openFile(inFolder("plain", "plain.py"));

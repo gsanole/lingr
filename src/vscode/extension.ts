@@ -5,6 +5,7 @@ import { choosePalette, type ThemeKind } from "../core/palette";
 import type { Settings } from "../core/settings";
 import type { FileNote } from "../core/status";
 import { ensureStoreIgnored } from "../core/snapshots/gitignore";
+import { SAVE_WAIT_MS } from "../core/snapshots/recorder";
 import type { Mark } from "../core/surface/marks";
 import { PEEK_SCHEME, RemovedLines, SHOW_REMOVED } from "./codelens";
 import { Decorations, type IncomingStyle, type Look } from "./decorations";
@@ -12,6 +13,7 @@ import { watchWorkspace } from "./events";
 import {
   LingrView,
   OPEN_VIEW,
+  sourceOf,
   VIEW_SCHEME,
   type Painted,
   type ViewLineReport,
@@ -25,6 +27,9 @@ import { type RefreshEvent, Surface } from "./surface";
 const CLEAR_COMMAND = "lingr.clearSessionSnapshots";
 const SET_LOOKBACK = "lingr.setLookback";
 const DELETE = "Delete";
+/** How long a change back to the saved text waits for a save before it refreshes the file. */
+const REVERT_WAIT_MS = 500;
+
 /** How often the `time` palette checks whether day or night has started (AC-10.3). */
 const CLOCK_MS = 60_000;
 
@@ -97,12 +102,19 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
   });
   const decorations = new Decorations(lookFor(settings));
   const lenses = new RemovedLines({ marks: (uri) => surface.marks(uri) });
+  /** Revert checks waiting to run, and files whose save is being recorded, by URI. */
+  const reverts = new Map<string, ReturnType<typeof setTimeout>>();
+  const saving = new Map<string, number>();
   const surface: Surface = new Surface({
     folders,
     decorations,
     lenses,
     settings: () => settings,
     report,
+    viewSources: () =>
+      vscode.window.visibleTextEditors
+        .filter((editor) => editor.document.uri.scheme === VIEW_SCHEME)
+        .map((editor) => sourceOf(editor.document.uri)),
   });
   const view = new LingrView({
     surface,
@@ -188,18 +200,59 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     vscode.workspace.onDidCloseTextDocument((document) => {
       surface.forget(document);
     }),
+    // An undo or File: Revert that brings a file back to its saved text drops the unsaved
+    // edits Lingr may have shown. Typing leaves a file unsaved, so it never starts this (P-1).
+    // VS Code reports an edit saved at once the same way, so this waits, and a save started
+    // meanwhile does the work instead.
+    vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
+      if (!settings.enabled || document.isDirty || contentChanges.length === 0) return;
+      const key = document.uri.toString();
+      clearTimeout(reverts.get(key));
+      reverts.set(
+        key,
+        setTimeout(() => {
+          reverts.delete(key);
+          const shown = surface.shown(document.uri);
+          // A save VS Code refused never reports back: it stops counting after a while.
+          const started = saving.get(key);
+          if (started !== undefined && Date.now() - started < SAVE_WAIT_MS) return;
+          if (document.isDirty || shown === undefined) return;
+          if (shown.version !== document.version) void surface.refresh(document, "revert");
+        }, REVERT_WAIT_MS),
+      );
+    }),
+    vscode.workspace.onWillSaveTextDocument(({ document }) => {
+      saving.set(document.uri.toString(), Date.now());
+    }),
+    new vscode.Disposable(() => {
+      for (const timer of reverts.values()) clearTimeout(timer);
+    }),
   );
   watchWorkspace(context, {
     folders,
     enabled: () => settings.enabled,
-    saved: (document) => void surface.refresh(document, "save"),
+    saved: (document) => {
+      saving.delete(document.uri.toString());
+      void surface.refresh(document, "save");
+    },
     report,
   });
   if (settings.enabled) surface.editorsChanged();
+  const tell = (message: string): void => {
+    void vscode.window.showInformationMessage(message);
+  };
   // Runs after activation returns, so it never delays startup (P-7).
-  void guarded(() =>
-    ignoreStores(localFolders(), (message) => {
-      void vscode.window.showInformationMessage(message);
+  void guarded(() => ignoreStores(localFolders(), tell));
+  // S-6: folders added later are snapshotted too, so their .gitignore lists .lingr/ as well.
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(({ added }) => {
+      const local = added.filter((folder) => folder.uri.scheme === "file");
+      void guarded(() =>
+        ignoreStores(
+          local.map((folder) => folder.uri.fsPath),
+          tell,
+        ),
+      );
     }),
   );
 

@@ -20,6 +20,19 @@ describe("FR-13 Edge cases: whitespace", () => {
     ]);
   });
 
+  test("AC-13.5: a byte-order mark is encoding, not a change, and is not part of line 1", () => {
+    expect(changed("\uFEFFa\nb\n", "a\nb\n")).toEqual([]);
+    expect(changed("a\nb\n", "\uFEFFa\r\nb\r\n")).toEqual([]);
+    expect(splitLines("\uFEFFimport os\n")).toEqual(["import os"]);
+    expect(splitLines("\uFEFF")).toEqual([""]);
+  });
+
+  test("AC-13.5: a line that keeps its byte-order mark, as in a commit's diff, equals one without", () => {
+    expect(diffLines(["\uFEFFimport os", "x"], ["import os", "x"]).map((c) => c.kind)).toEqual([
+      "equal",
+    ]);
+  });
+
   test("AC-13.5: leading whitespace and blank lines are real changes", () => {
     expect(changed("a\n", "  a\n")).toHaveLength(2);
     expect(changed("a\nb\n", "a\n\nb\n")).toEqual([

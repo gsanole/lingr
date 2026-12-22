@@ -20,6 +20,8 @@ export interface FileGhostRequest {
   };
   /** Workspace-relative, `/`-separated. */
   path: string;
+  /** Where HEAD has the file, when it was renamed since (AC-4.4); `path` when absent. */
+  headPath?: string;
   /** The file's text now, saved or not. */
   current: string;
   now: number;
@@ -33,12 +35,15 @@ export async function fileGhosts(request: FileGhostRequest): Promise<Ghost[]> {
   // what keeps the file's highlights waiting (AC-1.2).
   const [fromCommits, history] = await Promise.all([
     commitGhostsOf(request, commits),
-    store.history(path),
+    store.history(path, { since: now - request.sessionLookbackMinutes * 60_000 }),
   ]);
-  const snapshots: Snapshot[] = history.map(({ text, time, source }) => ({
+  // A baseline is a HEAD version: the first, or one git checked out, as in a branch switch.
+  // The history starts again at the last one, so lines that vanished then are not ghosts.
+  const start = Math.max(0, history.map((snapshot) => snapshot.source).lastIndexOf("baseline"));
+  const snapshots: Snapshot[] = history.slice(start).map(({ text, time, source }) => ({
     text,
     time,
-    // Only a save is "you". A baseline always starts the history, so it never removes a line
+    // Only a save is "you". A baseline only starts the history, so it never removes a line
     // or labels a ghost; it reads as "external" like any other version Lingr did not save.
     source: source === "you" ? "you" : "external",
   }));
@@ -50,12 +55,17 @@ export async function fileGhosts(request: FileGhostRequest): Promise<Ghost[]> {
 }
 
 async function commitGhostsOf(
-  { path, current, commitLookback }: FileGhostRequest,
+  { path, headPath, current, commitLookback }: FileGhostRequest,
   commits: FileGhostRequest["commits"],
 ): Promise<Ghost[]> {
   if (commits === undefined) return [];
   // A repository with no commit yet has no HEAD, and so no commit ghosts.
   const head = await (commits.head?.() ?? readHead(commits.git).catch(() => undefined));
   if (head === undefined) return [];
-  return readCommitGhosts(commits.reader, { path, head, current, lookback: commitLookback });
+  return readCommitGhosts(commits.reader, {
+    path: headPath ?? path,
+    head,
+    current,
+    lookback: commitLookback,
+  });
 }

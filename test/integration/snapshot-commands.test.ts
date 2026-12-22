@@ -5,6 +5,7 @@ import { join } from "node:path";
 import * as vscode from "vscode";
 import { SnapshotStore } from "../../src/core/snapshots/store";
 import { ignoreStores } from "../../src/vscode/extension";
+import { fixture } from "../helpers/fixture";
 
 const EXTENSION_ID = "gsanole.lingr";
 
@@ -66,6 +67,39 @@ suite("FR-12 Snapshot store: workspace", () => {
       assert.match(told[0] ?? "", /\.lingr\/.*\.gitignore/);
     } finally {
       await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("S-6: a folder added to the workspace later gets .lingr/ in its .gitignore", async () => {
+    const repo = await fixture().commit("app.py", "print(1)\n").build();
+    const count = vscode.workspace.workspaceFolders?.length ?? 0;
+    try {
+      const added = new Promise<void>((done) => {
+        const listener = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+          listener.dispose();
+          done();
+        });
+      });
+      assert.ok(
+        vscode.workspace.updateWorkspaceFolders(count, 0, { uri: vscode.Uri.file(repo.dir) }),
+      );
+      await added;
+      await until(async () =>
+        (await readFile(join(repo.dir, ".gitignore"), "utf8").catch(() => "")).includes(".lingr/"),
+      );
+    } finally {
+      const index = vscode.workspace.workspaceFolders?.findIndex((f) => f.uri.fsPath === repo.dir);
+      if (index !== undefined && index >= 0) {
+        const removed = new Promise<void>((done) => {
+          const listener = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+            listener.dispose();
+            done();
+          });
+        });
+        vscode.workspace.updateWorkspaceFolders(index, 1);
+        await removed;
+      }
+      await repo.cleanup();
     }
   });
 

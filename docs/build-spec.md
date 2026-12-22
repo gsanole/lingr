@@ -143,7 +143,7 @@ Nine milestones, in order; each ends only when its done criteria pass in CI.
    - **Done when:** traceability shows zero todos and all nightly runs of the last 3 days are green.
 9. **M8 Pre-release**
    - README with a GIF of ghosts appearing, CHANGELOG, Marketplace and Open VSX listing text.
-   - Publish `0.9.0` as a pre-release; two weeks of dogfooding and 5 to 10 external testers.
+   - Publish `0.9.0` as a pre-release; two weeks of pre-release with ten testing agents, each driving a real VS Code through `test/demo/explore.ts` to break Lingr in one area (T-7). Must-fix findings are filed as `v1-blocker` issues.
    - **Done when:** every issue labeled `v1-blocker` is closed, each fix starting from a failing test.
 
 ## CI, branching and release

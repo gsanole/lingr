@@ -54,6 +54,48 @@ describe("FR-3, FR-4 Ghosts of one file", () => {
     ]);
   });
 
+  test("AC-3.2: ghosts are placed the same when snapshots older than the look-back are not read", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const store = new SnapshotStore(root);
+    const saves: [string, number][] = [
+      ["top\nA\nB\nmid\nC\nend\n", 200],
+      ["top\nB\nmid\nC\nend\nnew\n", 120],
+      ["top\nmid\nC\nend\nnew\n", 90],
+      ["top\nmid\nend\nnew\n", 30],
+    ];
+    for (const [text, minutesAgo] of saves) {
+      await store.write("a.py", text, { time: NOW - minutesAgo * MINUTE, source: "you" });
+    }
+    const current = "top\nmid\nadded\nend\nnew\n";
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current });
+    const everything = await fileGhosts({
+      ...options,
+      store: { history: (path) => store.history(path) },
+      path: "a.py",
+      current,
+    });
+
+    expect(ghosts).toEqual(everything);
+    expect(ghosts.map((g) => [g.text, g.anchor])).toEqual([["C", 1]]);
+  });
+
+  test("AC-3.1: a branch switch just before the look-back still starts the history again", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "a\nother\nb\n", { time: NOW - 120 * MINUTE, source: "you" });
+    await store.write("a.py", "a\nb\nc\n", { time: NOW - 70 * MINUTE, source: "baseline" });
+    await store.write("a.py", "a\nc\n", { time: NOW - 10 * MINUTE, source: "you" });
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current: "a\nc\n" });
+
+    expect(ghosts.map((g) => [g.text, g.anchor, g.removedAt])).toEqual([
+      ["b", 0, NOW - 10 * MINUTE],
+    ]);
+  });
+
   test("AC-7.2: a session ghost keeps the source of the save that removed it", async () => {
     const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
     cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -105,6 +147,55 @@ describe("FR-3, FR-4 Ghosts of one file", () => {
       anchor: 0,
       attribution: { kind: "commit", age: 1 },
     });
+  });
+
+  test("AC-3.1: lines that vanish when git checks out another commit are not session ghosts", async () => {
+    // A branch switch is stored as a new baseline: the file's history starts again there.
+    const dir = await mkdtemp(join(tmpdir(), "lingr-switch-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const store = new SnapshotStore(dir);
+    const write = (text: string, source: "you" | "external" | "baseline", minutesAgo: number) =>
+      store.write("a.py", text, { time: NOW - minutesAgo * MINUTE, source });
+    await write("one\ntwo\nmain\n", "baseline", 9);
+    await write("one\nmain\n", "you", 8);
+    await write("one\nfeature\n", "baseline", 7);
+    await write("one\n", "external", 6);
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current: "one\n" });
+
+    // "two" was removed before the switch, "main" by the switch: neither shows.
+    expect(ghosts.map((ghost) => [ghost.text, ghost.attribution])).toEqual([
+      ["feature", { kind: "session", source: "external" }],
+    ]);
+  });
+
+  test("AC-3.1: after a branch switch, lines removed on the new branch are session ghosts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lingr-switch-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const store = new SnapshotStore(dir);
+    await store.write("a.py", "one\nmain\n", { time: NOW - 9 * MINUTE, source: "baseline" });
+    await store.write("a.py", "one\nf1\nf2\n", { time: NOW - 5 * MINUTE, source: "baseline" });
+    await store.write("a.py", "one\nf2\n", { time: NOW - 2 * MINUTE, source: "you" });
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current: "one\nf2\n" });
+
+    expect(ghosts.map((ghost) => [ghost.text, ghost.anchor, ghost.attribution])).toEqual([
+      ["f1", 0, { kind: "session", source: "you" }],
+    ]);
+  });
+
+  test("P-2: only snapshots that can still show a ghost are read", async () => {
+    const asked: unknown[] = [];
+    const store = {
+      history: (path: string, options?: { since?: number }) => {
+        asked.push([path, options]);
+        return Promise.resolve([]);
+      },
+    };
+
+    await fileGhosts({ ...options, store, path: "a.py", current: "x\n" });
+
+    expect(asked).toEqual([["a.py", { since: NOW - 60 * MINUTE }]]);
   });
 
   test("AC-3.1: outside a git repository, or before the first commit, only session ghosts show", async () => {

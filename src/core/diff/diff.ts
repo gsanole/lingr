@@ -3,17 +3,23 @@
 import { diffArrays } from "diff";
 import type { Change } from "../model";
 
-/** Splits text into lines on \r\n, \r or \n; a final line ending does not start a new line. */
+const BOM = "\uFEFF";
+
+/**
+ * Splits text into lines on \r\n, \r or \n; a final line ending does not start a new line.
+ * A byte-order mark is encoding, not text: editors hide it, so it is not part of line 1.
+ */
 export function splitLines(text: string): string[] {
   if (text === "") return [];
   const lines = text.split(/\r\n|\r|\n/);
   if (lines[lines.length - 1] === "") lines.pop();
+  if (lines[0]?.startsWith(BOM)) lines[0] = lines[0].slice(BOM.length);
   return lines;
 }
 
-/** The form of a line used to compare it: trailing whitespace removed. */
+/** The form of a line used to compare it: no byte-order mark or trailing whitespace. */
 export function normalizeLine(line: string): string {
-  return line.trimEnd();
+  return (line.startsWith(BOM) ? line.slice(BOM.length) : line).trimEnd();
 }
 
 /** Diffs two line lists, treating lines equal when they match after normalizeLine. */

@@ -274,7 +274,7 @@ A shrunk failing case found by fast-check is added as a permanent example test b
 
 1. Agent replay tests: automated integration tests imitating an agent with bursts of external disk writes, several files at once, and files never opened in the editor. They assert External labels, 300 ms batching, and no editor lag.
 2. Dogfooding: Lingr is built with Claude Code while Lingr runs. Every annoyance becomes an issue; every bug starts as a failing test.
-3. Pre-release: published as a pre-release on the Marketplace and Open VSX for two weeks with 5 to 10 agent users; feedback through GitHub issues.
+3. Pre-release: published as a pre-release on the Marketplace and Open VSX for two weeks. Ten testing agents each drive a real VS Code with Lingr and try to break it in one area (agent edits, in-editor edits, git operations, renames, unusual files, settings and commands, unusual workspaces, the Lingr view, snapshot safety, long sessions). Confirmed problems become GitHub issues; anyone using the pre-release can report more the same way.
 
 **CI pipeline, every push:** type check, lint (including the network ban), core unit and property tests, integration tests on Windows, macOS and Linux, counting and timing tests, AC traceability check, dependency scan, CodeQL, gitleaks. **Nightly:** Stryker mutation run on the ghost builder.
 

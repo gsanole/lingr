@@ -95,6 +95,73 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("a.py")).toEqual([{ text: "a\n", source: "external" }]);
   });
 
+  test("AC-3.1: a file git rewrites to the text of a HEAD that moved is a new baseline, not External", async () => {
+    const heads: Record<string, string> = { main: "a\nb\nc\n", feature: "a\nfeature\n" };
+    let head = "main";
+    const { recorder: r, scheduler } = recorder({
+      head: () => Promise.resolve(head),
+      baseline: () => Promise.resolve(heads[head]),
+    });
+    const external = async (text: string): Promise<void> => {
+      await writeFile(file("a.py"), text);
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+    };
+
+    await external("a\nb\nc\nagent\n");
+    // git checkout feature: the file now holds the new HEAD's text.
+    head = "feature";
+    await external("a\nfeature\n");
+    // The agent restores HEAD's text itself, with HEAD unchanged: that is still External.
+    await external("a\nfeature\nmore\n");
+    await external("a\nfeature\n");
+
+    expect(await sources("a.py")).toEqual([
+      { text: "a\nb\nc\n", source: "baseline" },
+      { text: "a\nb\nc\nagent\n", source: "external" },
+      { text: "a\nfeature\n", source: "baseline" },
+      { text: "a\nfeature\nmore\n", source: "external" },
+      { text: "a\nfeature\n", source: "external" },
+    ]);
+  });
+
+  test("AC-3.1: a checkout is compared with the text of the HEAD it moved to, not an older one", async () => {
+    const heads: Record<string, string> = { main: "a\nb\nc\n", feature: "a\nfeature\n" };
+    let head = "main";
+    const { recorder: r, scheduler } = recorder({
+      head: () => Promise.resolve(head),
+      // Asked for no HEAD in particular, the editor may still answer for the one before.
+      baseline: (_path, at) => Promise.resolve(heads[at ?? "main"]),
+    });
+    for (const [text, now] of [
+      ["a\nb\nc\nagent\n", "main"],
+      ["a\nfeature\n", "feature"],
+    ]) {
+      head = now ?? head;
+      await writeFile(file("a.py"), text ?? "");
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+    }
+
+    expect((await sources("a.py")).map((s) => s.source)).toEqual([
+      "baseline",
+      "external",
+      "baseline",
+    ]);
+  });
+
+  test("AC-3.1: without a HEAD, a disk change that matches nothing in git stays External", async () => {
+    const { recorder: r, scheduler } = recorder({ head: () => Promise.resolve(undefined) });
+    await writeFile(file("a.py"), "a\n");
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "a\n", source: "external" }]);
+  });
+
   test("T-7: external writes to one file are batched until it is quiet for 300 ms", async () => {
     const { recorder: r, scheduler } = recorder();
     for (const text of ["one\n", "two\n", "three\n"]) {
@@ -131,6 +198,59 @@ describe("D-5 Recording saves and disk changes", () => {
     scheduler.fire();
     await r.idle();
     expect(await sources("a.py")).toEqual([{ text: "two\n", source: "external" }]);
+  });
+
+  test("T-7: a late watcher event does not hold back a batch already waiting for its file to be quiet", async () => {
+    // An agent writing every 350 ms: the watcher reports each write about 120 ms late. Were
+    // each late report to restart the batch, nothing would be recorded until the agent stops.
+    let modified = 0;
+    const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
+    await writeFile(file("a.py"), "one\n");
+    modified = clock - 120;
+    r.changed(file("a.py"));
+    clock += BATCH_MS;
+    await writeFile(file("a.py"), "two\n");
+    modified = clock - 70;
+    scheduler.fire();
+    await r.idle();
+
+    // The report of the write of "two" arrives while the batch waits for 230 ms of quiet.
+    clock += 50;
+    r.changed(file("a.py"));
+    expect(scheduler.delays).toEqual([BATCH_MS, BATCH_MS - 70]);
+    clock += 180;
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "two\n", source: "external" }]);
+  });
+
+  test("T-7: a write made while a batch waits for quiet is still caught by its modified time", async () => {
+    let modified = 0;
+    const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
+    await writeFile(file("a.py"), "one\n");
+    modified = clock - 120;
+    r.changed(file("a.py"));
+    clock += BATCH_MS;
+    await writeFile(file("a.py"), "two\n");
+    modified = clock - 70;
+    scheduler.fire();
+    await r.idle();
+
+    // A third write lands just before the batch is due again; its report comes later.
+    clock += 200;
+    await writeFile(file("a.py"), "three\n");
+    modified = clock;
+    r.changed(file("a.py"));
+    clock += 30;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+
+    clock += BATCH_MS;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([{ text: "three\n", source: "external" }]);
   });
 
   test("T-7: a file whose modified time is unknown or ahead of the clock is recorded when its batch is due", async () => {
@@ -185,6 +305,20 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await Promise.all(storedWhenAnnounced)).toEqual([
       [{ text: "agent\n", source: "external" }],
     ]);
+  });
+
+  test("AC-13.3: a disk change too long, large or binary to snapshot is still announced, so open editors can update", async () => {
+    const announced: string[] = [];
+    const { recorder: r, scheduler } = recorder({ recorded: (path) => announced.push(path) });
+    for (const text of ["x\n".repeat(10_001), "y".repeat(1_000_001), "bin\u0000ary\n"]) {
+      await writeFile(file("a.py"), text);
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+    }
+
+    expect(announced).toEqual([file("a.py"), file("a.py"), file("a.py")]);
+    expect(await sources("a.py")).toEqual([]);
   });
 
   test("AC-7.2: a save resolves once its snapshot is written", async () => {
@@ -338,6 +472,30 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("a.py")).toEqual([
       { text: "a\nb\nc\nmy edit\n", source: "you" },
       { text: "agent\n", source: "external" },
+    ]);
+  });
+
+  test("AC-7.4: unsaved edits are snapshotted again only once they change, so the agent's lines stay its own", async () => {
+    let buffer = "a\nb\nc\nmine\n";
+    const { recorder: r, scheduler } = recorder({ unsaved: () => buffer });
+    const external = async (text: string): Promise<void> => {
+      await writeFile(file("a.py"), text);
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+    };
+
+    await external("a\nb\nc\nfirst pass\n");
+    await external("a\nb\nc\nsecond pass\n");
+    buffer = "a\nb\nc\nmine, edited\n";
+    await external("a\nb\nc\nthird pass\n");
+
+    expect(await sources("a.py")).toEqual([
+      { text: "a\nb\nc\nmine\n", source: "you" },
+      { text: "a\nb\nc\nfirst pass\n", source: "external" },
+      { text: "a\nb\nc\nsecond pass\n", source: "external" },
+      { text: "a\nb\nc\nmine, edited\n", source: "you" },
+      { text: "a\nb\nc\nthird pass\n", source: "external" },
     ]);
   });
 

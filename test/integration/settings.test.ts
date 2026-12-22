@@ -107,6 +107,23 @@ suite("FR-6 Look-back settings", () => {
     ]);
   });
 
+  test("AC-6.3: a look-back change reaches files in background tabs", async () => {
+    await setSetting("lingr", "sessionLookbackMinutes", 0);
+    await writeFile(inWorkspace("settings/background.py"), "n1\nn3\n");
+    await commit(["settings/background.py"], "Drop n2");
+    const editor = await open("settings/background.py");
+    await untilLenses(editor.document.uri, [
+      { line: 1, title: "⟲ 1 line removed · Dana, commit -1 · just now" },
+    ]);
+    await open("settings/commit.py");
+
+    await setSetting("lingr", "commitLookback", 0);
+    await sleep(500);
+    await open("settings/background.py");
+
+    await untilLenses(editor.document.uri, []);
+  });
+
   test("AC-6.3: changing either look-back updates the Lingr view without a reload", async () => {
     await setSetting("lingr", "sessionLookbackMinutes", 0);
     await writeFile(inWorkspace("view/lookback.py"), "l1\nl3\n");

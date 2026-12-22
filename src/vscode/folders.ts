@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import * as vscode from "vscode";
 import { gitKnows, type Repository, type Workspace } from "../core/eligibility";
 import { GitHealth } from "../core/git/health";
-import { gitDirs, readHead, type GitDirs } from "../core/git/head";
+import { gitDirs, headFromFiles, readHead, type GitDirs } from "../core/git/head";
 import { CommitReader, headVersion, insideGitRepository } from "../core/git/reader";
 import { type Git, gitRunner, resolveGitPath } from "../core/git/runner";
 import { Recorder } from "../core/snapshots/recorder";
@@ -19,6 +19,8 @@ interface GitExtension {
 const GIT_STATE = "{HEAD,index,packed-refs,refs/**}";
 /** Git changes are batched: a commit writes several of git's files at once. */
 const GIT_SETTLE_MS = 50;
+/** While git cannot find its own folders, it is asked again this often (AC-13.4). */
+const GIT_RETRY_MS = 5_000;
 
 export class Folder implements vscode.Disposable {
   readonly root: string;
@@ -64,9 +66,23 @@ export class Folder implements vscode.Disposable {
     return this.#head;
   }
 
-  /** The file's text at HEAD, read once per commit (P-4); undefined when HEAD lacks it. */
-  async headText(path: string): Promise<string | undefined> {
-    const head = await this.head();
+  /**
+   * HEAD as git's files say now, without waiting for git's watcher to report a checkout
+   * (AC-3.1). Asks `head()` when the files cannot say, as with packed refs.
+   */
+  async currentHead(): Promise<string | undefined> {
+    if (!this.inRepository) return undefined;
+    const fromFiles =
+      this.dirs === undefined ? undefined : await headFromFiles(this.dirs).catch(() => undefined);
+    return fromFiles ?? this.head();
+  }
+
+  /**
+   * The file's text at HEAD, or at the commit `at`, read once per commit (P-4); undefined
+   * when that commit lacks it.
+   */
+  async headText(path: string, at?: string): Promise<string | undefined> {
+    const head = at ?? (await this.head());
     if (head === undefined) return undefined;
     const key = `${head}\0${path}`;
     let text = this.#headTexts.get(key);
@@ -99,6 +115,22 @@ export class Folder implements vscode.Disposable {
 
   track(disposable: vscode.Disposable): void {
     this.#disposables.push(disposable);
+  }
+
+  /** Waits `ms`; resolves false instead if the folder is disposed first. */
+  wait(ms: number): Promise<boolean> {
+    return new Promise((done) => {
+      const stop = new vscode.Disposable(() => {
+        clearTimeout(timer);
+        done(false);
+      });
+      const timer = setTimeout(() => {
+        done(true);
+        const index = this.#disposables.indexOf(stop);
+        if (index >= 0) this.#disposables.splice(index, 1);
+      }, ms);
+      this.track(stop);
+    });
   }
 
   dispose(): void {
@@ -182,9 +214,11 @@ export class Folders implements vscode.Disposable {
     });
     const workspace: Workspace = {
       root,
-      // While git fails, files are snapshotted as in a folder outside git (AC-13.4).
+      // While git fails, files are snapshotted for session ghosts (AC-13.4), still following
+      // the repository's ignore files (S-2).
       get repository(): Repository {
-        return repository && health.ok ? { kind: "git", git: health.git } : { kind: "none" };
+        if (!repository) return { kind: "none" };
+        return health.ok ? { kind: "git", git: health.git } : { kind: "git-failed" };
       },
       get exclude() {
         return exclude(workspaceFolder.uri);
@@ -202,7 +236,8 @@ export class Folders implements vscode.Disposable {
         new Recorder({
           store,
           workspace,
-          baseline: (path) => self.headText(path),
+          baseline: (path, head) => self.headText(path, head),
+          head: () => self.currentHead(),
           unsaved: unsavedText,
           active: enabled,
           recorded,
@@ -237,17 +272,39 @@ export class Folders implements vscode.Disposable {
   }
 }
 
-/** Watches git's own state files, wherever the repository keeps them. */
+/**
+ * Watches git's own state files, wherever the repository keeps them. While git cannot say
+ * where they are, as when it fails from the start, it is asked again every few seconds, so
+ * git working again is noticed (AC-13.4).
+ */
 async function watchGit(folder: Folder, changed: () => void, report: (e: unknown) => void) {
   try {
     folder.dirs = await gitDirs(folder.git, folder.root);
   } catch (error) {
     report(error);
+    void retryGitDirs(folder, changed);
     return;
   }
+  watchGitDirs(folder, folder.dirs, changed);
+}
+
+async function retryGitDirs(folder: Folder, changed: () => void): Promise<void> {
+  while (await folder.wait(GIT_RETRY_MS)) {
+    try {
+      folder.dirs = await gitDirs(folder.git, folder.root);
+    } catch {
+      continue;
+    }
+    watchGitDirs(folder, folder.dirs, changed);
+    changed();
+    return;
+  }
+}
+
+function watchGitDirs(folder: Folder, gitDirectories: GitDirs, changed: () => void): void {
   // Only once git's folders are known can a change in them be seen: HEAD may have moved.
   folder.gitChanged();
-  const dirs = [...new Set([folder.dirs.gitDir, folder.dirs.commonDir])];
+  const dirs = [...new Set([gitDirectories.gitDir, gitDirectories.commonDir])];
   let timer: ReturnType<typeof setTimeout> | undefined;
   const settle = (): void => {
     clearTimeout(timer);

@@ -44,3 +44,19 @@ export function sessionGhosts(
   }
   return ghosts;
 }
+
+/**
+ * AC-3.2: when the first session ghost passes the look-back, so the file can be worked out
+ * again then; undefined when there is none. Commit ghosts never pass a time look-back.
+ */
+export function sessionGhostsEnd(
+  ghosts: readonly Ghost[],
+  lookbackMinutes: number,
+): number | undefined {
+  let first: number | undefined;
+  for (const ghost of ghosts) {
+    if (ghost.attribution.kind !== "session") continue;
+    if (first === undefined || ghost.removedAt < first) first = ghost.removedAt;
+  }
+  return first === undefined ? undefined : first + lookbackMinutes * 60_000;
+}

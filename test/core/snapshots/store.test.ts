@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -11,6 +11,9 @@ const sha256 = (data: string | Uint8Array): string =>
   createHash("sha256").update(data).digest("hex");
 
 let root: string;
+
+/** Windows makes directory links without extra rights only as junctions. */
+const DIR_LINK = process.platform === "win32" ? "junction" : "dir";
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "lingr-store-"));
@@ -334,5 +337,124 @@ describe("FR-12 Snapshot store", () => {
     ]);
 
     expect(await indexOf("a.py")).toHaveLength(1);
+  });
+  test("AC-12.3: the limits hold during a session, not only at the next start", async () => {
+    const limit = 40_000;
+    const store = new SnapshotStore(root, { maxBytes: limit });
+    for (let i = 0; i < 60; i++) {
+      // Random text barely compresses, so each snapshot adds about 2 KB.
+      const text = `${randomBytes(1_500).toString("base64")}\n`;
+      await store.write(`f${String(i % 7)}.py`, text, { time: NOW + i, source: "external" });
+    }
+    await store.history("f0.py");
+
+    expect(await storeSize()).toBeLessThanOrEqual(limit);
+    expect(await timesOf("f3.py")).toContain(NOW + 59 - ((59 - 3) % 7));
+  });
+
+  test("AC-12.3: during a session the age limit is applied again at most once an hour", async () => {
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "one\n", { time: NOW, source: "you" });
+    await store.history("a.py");
+    // An old snapshot added within the hour stays until the next prune is due.
+    await store.write("old.py", "old\n", { time: NOW - 8 * DAY, source: "you" });
+    await store.write("a.py", "two\n", { time: NOW + 59 * 60_000, source: "you" });
+    await store.history("a.py");
+    expect(await timesOf("old.py")).toEqual([NOW - 8 * DAY]);
+
+    await store.write("a.py", "three\n", { time: NOW + 61 * 60_000, source: "you" });
+    await store.history("a.py");
+    expect(await timesOf("old.py")).toEqual([]);
+  });
+
+  test("AC-12.3: snapshots that pass 7 days during a session are deleted", async () => {
+    const store = new SnapshotStore(root);
+    await store.write("old.py", "old\n", { time: NOW - 8 * DAY, source: "you" });
+    await store.write("a.py", "one\n", { time: NOW, source: "you" });
+    await store.write("a.py", "two\n", { time: NOW + 2 * 60 * 60_000, source: "you" });
+    await store.history("a.py");
+
+    expect(await timesOf("old.py")).toEqual([]);
+    expect(await timesOf("a.py")).toEqual([NOW, NOW + 2 * 60 * 60_000]);
+  });
+
+  test("AC-3.2: history since a time holds the last snapshot before it and every one after", async () => {
+    const store = new SnapshotStore(root);
+    for (const [text, minutesAgo] of [
+      ["a\n", 300],
+      ["b\n", 200],
+      ["c\n", 90],
+      ["d\n", 30],
+      ["e\n", 5],
+    ] as const) {
+      await store.write("a.py", text, { time: NOW - minutesAgo * 60_000, source: "you" });
+    }
+
+    const texts = async (since?: number) =>
+      (await store.history("a.py", since === undefined ? {} : { since })).map((s) => s.text);
+
+    expect(await texts()).toEqual(["a\n", "b\n", "c\n", "d\n", "e\n"]);
+    expect(await texts(NOW - 60 * 60_000)).toEqual(["c\n", "d\n", "e\n"]);
+    expect(await texts(NOW)).toEqual(["e\n"]);
+    expect(await texts(NOW - 999 * 60_000)).toEqual(["a\n", "b\n", "c\n", "d\n", "e\n"]);
+  });
+
+  describe("a store folder that is a link is never used (AC-12.1, AC-12.3)", () => {
+    // A cloned repository can commit .lingr/ links pointing anywhere; Lingr must not write
+    // or delete through them.
+    let outside: string;
+    beforeEach(async () => {
+      outside = await mkdtemp(join(tmpdir(), "lingr-outside-"));
+      await writeFile(join(outside, "thesis.docx"), "my thesis");
+    });
+    afterEach(async () => {
+      await rm(outside, { recursive: true, force: true });
+    });
+
+    for (const linked of ["objects", "index"]) {
+      test(`AC-12.3: .lingr/${linked} linked outside: pruning and writing leave the other folder alone`, async () => {
+        await mkdir(join(root, ".lingr"));
+        await symlink(outside, join(root, ".lingr", linked), DIR_LINK);
+        const store = new SnapshotStore(root);
+
+        await store.prune({ now: NOW }).catch(() => undefined);
+        await store.write("a.py", "one\n", { time: NOW, source: "you" }).catch(() => undefined);
+        await store.clear().catch(() => undefined);
+
+        expect(await readdir(outside)).toEqual(["thesis.docx"]);
+        expect(await readFile(join(outside, "thesis.docx"), "utf8")).toBe("my thesis");
+        expect(await store.history("a.py")).toEqual([]);
+      });
+    }
+
+    test("AC-12.1: .lingr itself linked outside: nothing is written or deleted there", async () => {
+      await mkdir(join(outside, "index"));
+      await writeFile(join(outside, "index", "notes.txt"), "notes");
+      await symlink(outside, join(root, ".lingr"), DIR_LINK);
+      const store = new SnapshotStore(root);
+
+      await store.prune({ now: NOW }).catch(() => undefined);
+      await store.write("a.py", "one\n", { time: NOW, source: "you" }).catch(() => undefined);
+
+      expect((await readdir(outside)).sort()).toEqual(["index", "thesis.docx"]);
+      expect(await readdir(join(outside, "index"))).toEqual(["notes.txt"]);
+    });
+
+    // Linking a file needs extra rights on Windows; git checks such links out as plain files there.
+    test.skipIf(process.platform === "win32")(
+      "AC-12.1: an index file linked outside is not appended to",
+      async () => {
+        await mkdir(join(root, ".lingr", "index"), { recursive: true });
+        await symlink(
+          join(outside, "thesis.docx"),
+          join(root, ".lingr", "index", `${sha256("a.py")}.jsonl`),
+        );
+        const store = new SnapshotStore(root);
+
+        await store.write("a.py", "one\n", { time: NOW, source: "you" }).catch(() => undefined);
+
+        expect(await readFile(join(outside, "thesis.docx"), "utf8")).toBe("my thesis");
+      },
+    );
   });
 });

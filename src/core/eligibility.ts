@@ -2,8 +2,8 @@
 // passes every rule: inside the workspace after symlinks are resolved, not Lingr's or git's
 // own files, not a blocklisted secret (S-3), not excluded (S-4) and not ignored by git (S-2).
 // Its content is then checked for size and binary data (S-5) and its line count (AC-13.3).
-import { type FileHandle, open, realpath } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { type FileHandle, open, readFile, realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Git } from "./git/runner";
 import { BINARY_SCAN, lineCount, MAX_LINES } from "./limits";
 
@@ -28,7 +28,11 @@ export const SECRET_PATTERNS = [
 /** Folders that hold Lingr's and git's own files. */
 const INTERNAL = new Set([".lingr", ".git"]);
 
-export type Repository = { kind: "git"; git: Git } | { kind: "none" };
+/**
+ * `git-failed`: a git repository where git is missing or fails (AC-13.4). Git cannot say
+ * which files it ignores, so its ignore files are read without it (S-2).
+ */
+export type Repository = { kind: "git"; git: Git } | { kind: "git-failed" } | { kind: "none" };
 
 export interface Workspace {
   /** The workspace folder. A git runner in `repository` must run in this folder. */
@@ -93,6 +97,10 @@ export async function readEligible(workspace: Workspace, file: string): Promise<
       const listed = await gitListed(workspace.repository.git, paths);
       if (listed === undefined) return no("git-failed");
       if (!paths.every((path) => listed.has(path))) return no("ignored");
+    } else if (workspace.repository.kind === "git-failed") {
+      for (const path of paths) {
+        if (await ignoredWithoutGit(realRoot, path)) return no("ignored");
+      }
     }
     // Read one byte past the limit at most, so a huge file is never loaded whole.
     const content = await readUpTo(handle, MAX_FILE_BYTES + 1);
@@ -158,6 +166,80 @@ async function gitListed(git: Git, paths: readonly string[]): Promise<Set<string
   } catch {
     return undefined;
   }
+}
+
+/**
+ * S-2 while git fails (AC-13.4): whether git's ignore files would ignore `path` (relative to
+ * the workspace folder `root`). Read are `.git/info/exclude` and every `.gitignore` from the
+ * repository's top down to the file's folder. It errs towards ignoring: a pattern that
+ * re-includes files (`!`) is not applied, and case is ignored. Ignore files that only git's
+ * settings name, such as `core.excludesFile`, cannot be found without git.
+ */
+async function ignoredWithoutGit(root: string, path: string): Promise<boolean> {
+  const top = await repositoryTop(root);
+  const full = [
+    ...relative(top, root)
+      .split(sep)
+      .filter((part) => part !== ""),
+    ...path.split("/"),
+  ];
+  const sources = [
+    { base: 0, file: join(top, ".git", "info", "exclude") },
+    // The .gitignore of every folder from the top down to the file's own folder.
+    ...full.map((_, depth) => ({
+      base: depth,
+      file: join(top, ...full.slice(0, depth), ".gitignore"),
+    })),
+  ];
+  for (const { base, file } of sources) {
+    const text = await readFile(file, "utf8").catch(() => "");
+    for (const rule of text.split(/\r?\n/).map(ignoreRule)) {
+      if (rule === undefined) continue;
+      // Each folder on the path, then the file itself, relative to the ignore file's folder.
+      for (let end = base + 1; end <= full.length; end++) {
+        const isFolder = end < full.length;
+        if (rule.folderOnly && !isFolder) continue;
+        const candidate = full.slice(base, end);
+        const subject = rule.anchored ? candidate.join("/") : (candidate.at(-1) ?? "");
+        if (rule.regExp.test(subject)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** The folder holding `.git`, at or above `dir`; `dir` itself when there is none. */
+async function repositoryTop(dir: string): Promise<string> {
+  for (let current = dir; ; current = dirname(current)) {
+    if (
+      await stat(join(current, ".git")).then(
+        () => true,
+        () => false,
+      )
+    )
+      return current;
+    if (dirname(current) === current) return dir;
+  }
+}
+
+interface IgnoreRule {
+  regExp: RegExp;
+  /** Matched against the path from the ignore file's folder, not the last name only. */
+  anchored: boolean;
+  folderOnly: boolean;
+}
+
+/** One line of an ignore file; undefined for blank lines, comments and `!` patterns. */
+function ignoreRule(line: string): IgnoreRule | undefined {
+  let pattern = line.replace(/(?<!\\)\s+$/, "");
+  if (pattern === "" || pattern.startsWith("#") || pattern.startsWith("!")) return undefined;
+  if (pattern.startsWith("\\#") || pattern.startsWith("\\!")) pattern = pattern.slice(1);
+  const folderOnly = pattern.endsWith("/");
+  pattern = pattern.replace(/\/+$/, "");
+  const anchored = pattern.includes("/");
+  pattern = pattern.replace(/^\//, "");
+  if (pattern === "") return undefined;
+  return { regExp: globRegExp(pattern), anchored, folderOnly };
 }
 
 const SECRET_MATCHERS = SECRET_PATTERNS.map((pattern) => globRegExp(pattern));
