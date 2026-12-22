@@ -118,7 +118,12 @@ export class CommitReader {
     ]);
     // A record starts with the separator, a full hash and NUL. Patch text has no NUL (git
     // shows no patch for binary files), so a separator inside a changed line never matches.
-    return out.split(RECORD_START).slice(1).map(parseRecord);
+    const commits = out.split(RECORD_START).slice(1).map(parseRecord);
+    // --follow also takes a new file for a copy of a similar file that still exists, and goes
+    // on through that file's history. Only renames are followed (AC-4.4): a copy starts the
+    // file, as if it were added, and the other file's commits are not the file's.
+    const copy = commits.findIndex((listed) => listed.copied);
+    return copy === -1 ? commits : commits.slice(0, copy + 1);
   }
 }
 
@@ -126,6 +131,8 @@ interface ListedCommit {
   commit: CommitInfo;
   before: Version;
   after: Version;
+  /** git found the file as a copy of another file, which still exists. */
+  copied: boolean;
 }
 
 /** A version of the file: none, a blob ID, or (when git gave no ID) a commit and path. */
@@ -153,16 +160,18 @@ function parseRecord(record: string): ListedCommit {
   const entry = fields.findIndex((field, i) => i >= 5 && RAW_ENTRY.test(field));
   if (entry === -1) throw new Error(`git log listed commit ${hash} without the file's change`);
   const status = RAW_ENTRY.exec(fields[entry] ?? "")?.[1];
-  const pathCount = status === "R" || status === "C" ? 2 : 1;
+  const copied = status === "C";
+  const pathCount = status === "R" || copied ? 2 : 1;
   const newPath = fields[entry + pathCount] ?? "";
   const patch = fields.slice(entry + pathCount + 1).join("\0");
   const ids = INDEX_LINE.exec(patch);
   if (ids === null) {
     // No content change (a pure rename or a mode change): before and after are the same.
     const same: Version = { kind: "path", commit: hash, path: newPath };
-    return { commit, before: same, after: same };
+    return { commit, before: copied ? NONE : same, after: same, copied };
   }
-  return { commit, before: versionOf(ids[1] ?? ""), after: versionOf(ids[2] ?? "") };
+  const after = versionOf(ids[2] ?? "");
+  return { commit, before: copied ? NONE : versionOf(ids[1] ?? ""), after, copied };
 }
 
 /** An all-zero ID means the file did not exist on that side. */
