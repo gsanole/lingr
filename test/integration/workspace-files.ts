@@ -43,6 +43,7 @@ export const WORKSPACE_FILES: Record<string, string> = {
   // AC-13.3: one line over the limit.
   "edge/long.py": Array.from({ length: 10_001 }, (_, i) => `line_${String(i)} = 0\n`).join(""),
   "edge/short.py": "s1\ns2\n",
+  "edge/grow.py": "g1\ng2\n",
   "edge/bom.py": "\uFEFFimport os\nprint(os.name)\n",
   "perf/large.py": Array.from(
     { length: 5_000 },

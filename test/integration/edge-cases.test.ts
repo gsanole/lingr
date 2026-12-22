@@ -28,6 +28,18 @@ suite("FR-13 Edge cases", () => {
   });
   teardown(closeAll);
 
+  test("AC-13.3: a file another tool makes over 10,000 lines is skipped in its open editor", async () => {
+    const editor = await open("edge/grow.py");
+    await setTextAndSave(editor, "g1\nnew\ng2\n");
+    await until(() => Promise.resolve(lingr.shown(editor.document.uri)?.incoming.join() === "1"));
+
+    await writeFile(inWorkspace("edge/grow.py"), "g\n".repeat(10_001));
+
+    await until(() => Promise.resolve(lingr.shown(editor.document.uri)?.note?.kind === "too-long"));
+    assert.deepEqual(lingr.shown(editor.document.uri)?.incoming, []);
+    assert.equal(lingr.statusBar().text, "$(history) Lingr · Skipped");
+  });
+
   test("AC-13.5: an unchanged file that starts with a byte-order mark shows no changes", async () => {
     const editor = await open("edge/bom.py");
     await until(() => Promise.resolve(lingr.shown(editor.document.uri) !== undefined));

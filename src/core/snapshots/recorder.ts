@@ -30,7 +30,10 @@ export interface RecorderOptions {
   unsaved?: (file: string) => string | undefined;
   /** Whether Lingr is on; while off, nothing is recorded (AC-11.3). Default: always on. */
   active?: () => boolean;
-  /** Told each time a disk change was snapshotted, with the file's absolute path. */
+  /**
+   * Told each time a disk change was snapshotted, or was too large, long or binary to be,
+   * with the file's absolute path.
+   */
   recorded?: (file: string) => void;
   /**
    * When the file was last written, in the clock of `now`; undefined if unknown. A batch that
@@ -56,6 +59,9 @@ const realTimer = (action: () => void, ms: number): (() => void) => {
     clearTimeout(timer);
   };
 };
+
+/** Why a file's content, not its path, keeps it from being snapshotted. */
+const CONTENT_PROBLEMS: ReadonlySet<string> = new Set(["too-large", "binary", "too-long"]);
 
 /** Folders whose changes are never recorded: Lingr's own store and git's. */
 const UNWATCHED = new Set([STORE_DIR, ".git"]);
@@ -150,7 +156,11 @@ export class Recorder {
       this.changed(file);
       return;
     }
-    if (!eligible.ok) return;
+    if (!eligible.ok) {
+      // AC-13.2, AC-13.3: not snapshotted, but an open editor of it still shows the change.
+      if (CONTENT_PROBLEMS.has(eligible.reason)) this.#options.recorded?.(file);
+      return;
+    }
     const hash = sha256(eligible.content);
     const saved = this.#saved.get(eligible.path);
     this.#saved.delete(eligible.path);

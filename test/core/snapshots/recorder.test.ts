@@ -253,6 +253,20 @@ describe("D-5 Recording saves and disk changes", () => {
     ]);
   });
 
+  test("AC-13.3: a disk change too long, large or binary to snapshot is still announced, so open editors can update", async () => {
+    const announced: string[] = [];
+    const { recorder: r, scheduler } = recorder({ recorded: (path) => announced.push(path) });
+    for (const text of ["x\n".repeat(10_001), "y".repeat(1_000_001), "bin\u0000ary\n"]) {
+      await writeFile(file("a.py"), text);
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+    }
+
+    expect(announced).toEqual([file("a.py"), file("a.py"), file("a.py")]);
+    expect(await sources("a.py")).toEqual([]);
+  });
+
   test("AC-7.2: a save resolves once its snapshot is written", async () => {
     const announced: string[] = [];
     const { recorder: r } = recorder({ recorded: (path) => announced.push(path) });
