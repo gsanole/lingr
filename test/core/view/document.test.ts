@@ -7,6 +7,7 @@ import {
   ageLabel,
   barWeight,
   headerText,
+  lineMapping,
   realLineOf,
   renderLingrView,
   viewLineOf,
@@ -154,6 +155,21 @@ describe("FR-9 Lingr view document", () => {
 
 const line: fc.Arbitrary<string> = fc.constantFrom("a", "b", "c", "a  ", "", "\tb");
 const version = fc.array(line, { maxLength: 8 });
+
+describe("AC-9.3 Scroll sync through unsaved edits", () => {
+  test("AC-9.3: lines map between the text the view shows and the editor's unsaved text", () => {
+    const saved = ["a", "b", "c", "d", "e"];
+    // Two lines typed above b and not saved yet, and d changed.
+    const typed = ["a", "new1", "new2", "b", "c", "D", "e"];
+
+    expect(lineMapping(typed, saved)).toEqual([0, 1, 1, 1, 2, 3, 4]);
+    expect(lineMapping(saved, typed)).toEqual([0, 3, 4, 5, 6]);
+    expect(lineMapping(saved, saved)).toEqual([0, 1, 2, 3, 4]);
+    expect(lineMapping(["x"], [])).toEqual([0]);
+    expect(lineMapping(["a", "X", "Y", "b"], ["a", "P", "Q", "b"])).toEqual([0, 1, 2, 3]);
+    expect(lineMapping(["a", "X", "Y", "Z", "b"], ["a", "P", "b"])).toEqual([0, 1, 2, 2, 2]);
+  });
+});
 
 describe("T-6 Invariant 1 against the rendered Lingr view", () => {
   test("T-6: invariant 1: removing ghost and being-removed lines from the rendered view yields exactly the current file", async () => {

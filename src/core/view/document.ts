@@ -1,5 +1,6 @@
 // The Lingr view's document (FR-9, D-2): a header line with the look-back controls, then the
 // file's lines with being-removed lines and ghosts written in place as real lines of text.
+import { diffLines } from "../diff/diff";
 import { renderView } from "../ghosts/view";
 import type { Mark } from "../surface/marks";
 
@@ -101,4 +102,35 @@ export function barWeight(mark: Mark, now: number, sessionLookbackMinutes: numbe
   if (sessionLookbackMinutes <= 0 || mark.removedAt === undefined) return 3;
   const passed = (now - mark.removedAt) / (sessionLookbackMinutes * MINUTE);
   return passed < 1 / 3 ? 3 : passed < 2 / 3 ? 2 : 1;
+}
+
+/**
+ * AC-9.3: for each line of `from`, the matching line of `to`, so scroll sync holds while the
+ * editor has unsaved edits the view does not show yet. A line only `from` has maps to where
+ * it would be in `to`: the line it replaced, or else the line after it.
+ */
+export function lineMapping(from: readonly string[], to: readonly string[]): number[] {
+  const map: number[] = [];
+  const last = Math.max(0, to.length - 1);
+  const changes = diffLines(from, to);
+  for (const [index, change] of changes.entries()) {
+    if (change.kind === "equal") {
+      for (let i = 0; i < change.count; i++) map.push(change.newStart + i);
+    } else if (change.kind === "removed") {
+      // Lines added in the same place, just before or after, replaced these.
+      const before = changes[index - 1];
+      const after = changes[index + 1];
+      const replaced = (before?.kind === "added" && before.oldStart === change.oldStart
+        ? before
+        : undefined) ??
+        (after?.kind === "added" && after.oldStart === change.oldStart + change.count
+          ? after
+          : undefined) ?? { newStart: change.newStart, count: 0 };
+      for (let i = 0; i < change.count; i++) {
+        const at = i < replaced.count ? replaced.newStart + i : change.newStart + replaced.count;
+        map.push(Math.min(last, at));
+      }
+    }
+  }
+  return map;
 }

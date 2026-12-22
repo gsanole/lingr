@@ -2,11 +2,13 @@
 // file with its being-removed lines and ghosts written in place, colored by decorations.
 import * as vscode from "vscode";
 import { describeMark } from "../core/attribution/describe";
+import { splitLines } from "../core/diff/diff";
 import { colorsFor, type PaletteName } from "../core/palette";
 import type { Settings } from "../core/settings";
 import {
   ageLabel,
   barWeight,
+  lineMapping,
   realLineOf,
   renderLingrView,
   type ViewDocument,
@@ -18,7 +20,10 @@ import type { Surface } from "./surface";
 export const VIEW_SCHEME = "lingr";
 export const OPEN_VIEW = "lingr.openView";
 
-/** After Lingr scrolls an editor to follow the other, its own scroll events are its echo. */
+/**
+ * After Lingr scrolls an editor to follow the other, its own scroll events are its echo until
+ * none has come for this long; then Lingr checks where it landed (AC-9.3).
+ */
 const ECHO_MS = 250;
 
 /** What one view line looks like, for the tests: its kind and gutter label. */
@@ -78,10 +83,19 @@ export class LingrView
   /** The last rendering of each view, by view URI. */
   readonly #docs = new Map<string, ViewDocument>();
   readonly #styles: ViewStyles;
-  /** Editors Lingr just scrolled, and until when their scroll events are ignored. */
-  readonly #echoes = new Map<vscode.TextEditor, number>();
-  /** Lines Lingr scrolled an editor to, until that editor reports where it landed. */
-  readonly #targets = new Map<vscode.TextEditor, { line: number; retried: boolean }>();
+  /**
+   * Editors Lingr just scrolled: the line it scrolled them to, and the check of where they
+   * landed, which waits until their scroll events stop.
+   */
+  readonly #scrolling = new Map<
+    vscode.TextEditor,
+    { line: number; retried: boolean; settle: ReturnType<typeof setTimeout> }
+  >();
+  /** Per view: its source's unsaved lines mapped to the lines the view shows, and back. */
+  readonly #mappings = new Map<
+    string,
+    { doc: ViewDocument; version: number; toShown: number[]; toLive: number[] }
+  >();
   /**
    * How far below the top a reveal "at top" leaves its line: VS Code may keep a few lines of
    * context above it. Learned from where scrolled editors land.
@@ -254,45 +268,86 @@ export class LingrView
 
   /** AC-9.3: a scroll in a source or its view brings the other to the same real line. */
   #scrolled(editor: vscode.TextEditor): void {
-    if (this.#landed(editor)) return;
-    const echo = this.#echoes.get(editor);
-    if (echo !== undefined && echo > Date.now()) return;
-    this.#echoes.delete(editor);
+    const scrolling = this.#scrolling.get(editor);
+    if (scrolling !== undefined) {
+      // Lingr's own scroll, still moving: look once it stops (AC-9.3).
+      clearTimeout(scrolling.settle);
+      scrolling.settle = setTimeout(() => {
+        this.#landed(editor);
+      }, ECHO_MS);
+      return;
+    }
     const top = editor.visibleRanges[0]?.start.line;
     if (top === undefined) return;
     const uri = editor.document.uri;
     if (uri.scheme === VIEW_SCHEME) {
       const doc = this.#docs.get(uri.toString());
       if (doc === undefined) return;
-      const target = realLineOf(doc, top);
-      for (const other of this.#editorsOf(sourceOf(uri))) this.#scrollTo(other, target);
+      const shown = realLineOf(doc, top);
+      for (const other of this.#editorsOf(sourceOf(uri))) {
+        const mapping = this.#mapping(uri, doc, other.document);
+        this.#scrollTo(other, mapping?.toLive[shown] ?? shown);
+      }
     } else if (uri.scheme === "file") {
       const view = viewUriFor(uri);
       const doc = this.#docs.get(view.toString());
       if (doc === undefined) return;
-      const target = viewLineOf(doc, top);
-      for (const other of this.#editorsOf(view)) this.#scrollTo(other, target);
+      const shown = this.#mapping(view, doc, editor.document)?.toShown[top] ?? top;
+      for (const other of this.#editorsOf(view)) this.#scrollTo(other, viewLineOf(doc, shown));
     }
+  }
+
+  /**
+   * AC-9.3: the view shows the file as last worked out, the source editor may hold unsaved
+   * edits: lines are mapped between the two, once per edit. Undefined when they are the same.
+   */
+  #mapping(
+    view: vscode.Uri,
+    doc: ViewDocument,
+    source: vscode.TextDocument,
+  ): { toShown: number[]; toLive: number[] } | undefined {
+    const key = view.toString();
+    const cached = this.#mappings.get(key);
+    if (cached?.doc === doc && cached.version === source.version) return cached;
+    const viewText = splitLines(doc.text);
+    const shown = doc.lines.flatMap((line, index) =>
+      line.kind === "real" ? [viewText[index] ?? ""] : [],
+    );
+    const live = splitLines(source.getText());
+    const same = shown.length === live.length && shown.every((line, i) => line === live[i]);
+    const mapping = {
+      doc,
+      version: source.version,
+      toShown: same ? live.map((_, i) => i) : lineMapping(live, shown),
+      toLive: same ? shown.map((_, i) => i) : lineMapping(shown, live),
+    };
+    this.#mappings.set(key, mapping);
+    return mapping;
   }
 
   #scrollTo(editor: vscode.TextEditor, line: number, retried = false): void {
     if (editor.visibleRanges[0]?.start.line === line) return;
-    this.#echoes.set(editor, Date.now() + ECHO_MS);
-    this.#targets.set(editor, { line, retried });
+    clearTimeout(this.#scrolling.get(editor)?.settle);
+    this.#scrolling.set(editor, {
+      line,
+      retried,
+      settle: setTimeout(() => {
+        this.#landed(editor);
+      }, ECHO_MS),
+    });
     const reveal = Math.max(0, line + this.#revealOffset);
     editor.revealRange(new vscode.Range(reveal, 0, reveal, 0), vscode.TextEditorRevealType.AtTop);
   }
 
-  /** True for the scroll Lingr caused; corrects it once if the editor landed elsewhere. */
-  #landed(editor: vscode.TextEditor): boolean {
-    const target = this.#targets.get(editor);
-    if (target === undefined) return false;
-    this.#targets.delete(editor);
+  /** Lingr's scroll has stopped: corrects it once if the editor landed elsewhere. */
+  #landed(editor: vscode.TextEditor): void {
+    const target = this.#scrolling.get(editor);
+    if (target === undefined) return;
+    this.#scrolling.delete(editor);
     const top = editor.visibleRanges[0]?.start.line;
-    if (top === undefined || top === target.line || target.retried) return true;
+    if (top === undefined || top === target.line || target.retried) return;
     this.#revealOffset += target.line - top;
     this.#scrollTo(editor, target.line, true);
-    return true;
   }
 
   #editorsOf(uri: vscode.Uri): vscode.TextEditor[] {
@@ -334,6 +389,9 @@ export class LingrView
 
   dispose(): void {
     for (const disposable of this.#disposables.splice(0)) disposable.dispose();
+    for (const { settle } of this.#scrolling.values()) clearTimeout(settle);
+    this.#scrolling.clear();
+    this.#mappings.clear();
     this.#changed.dispose();
     this.#docs.clear();
     this.#painted.clear();
