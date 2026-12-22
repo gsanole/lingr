@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -11,6 +11,9 @@ const sha256 = (data: string | Uint8Array): string =>
   createHash("sha256").update(data).digest("hex");
 
 let root: string;
+
+/** Windows makes directory links without extra rights only as junctions. */
+const DIR_LINK = process.platform === "win32" ? "junction" : "dir";
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "lingr-store-"));
@@ -334,5 +337,63 @@ describe("FR-12 Snapshot store", () => {
     ]);
 
     expect(await indexOf("a.py")).toHaveLength(1);
+  });
+  describe("a store folder that is a link is never used (AC-12.1, AC-12.3)", () => {
+    // A cloned repository can commit .lingr/ links pointing anywhere; Lingr must not write
+    // or delete through them.
+    let outside: string;
+    beforeEach(async () => {
+      outside = await mkdtemp(join(tmpdir(), "lingr-outside-"));
+      await writeFile(join(outside, "thesis.docx"), "my thesis");
+    });
+    afterEach(async () => {
+      await rm(outside, { recursive: true, force: true });
+    });
+
+    for (const linked of ["objects", "index"]) {
+      test(`.lingr/${linked} linked outside: pruning and writing leave the other folder alone`, async () => {
+        await mkdir(join(root, ".lingr"));
+        await symlink(outside, join(root, ".lingr", linked), DIR_LINK);
+        const store = new SnapshotStore(root);
+
+        await store.prune({ now: NOW }).catch(() => undefined);
+        await store.write("a.py", "one\n", { time: NOW, source: "you" }).catch(() => undefined);
+        await store.clear().catch(() => undefined);
+
+        expect(await readdir(outside)).toEqual(["thesis.docx"]);
+        expect(await readFile(join(outside, "thesis.docx"), "utf8")).toBe("my thesis");
+        expect(await store.history("a.py")).toEqual([]);
+      });
+    }
+
+    test(".lingr itself linked outside: nothing is written or deleted there", async () => {
+      await mkdir(join(outside, "index"));
+      await writeFile(join(outside, "index", "notes.txt"), "notes");
+      await symlink(outside, join(root, ".lingr"), DIR_LINK);
+      const store = new SnapshotStore(root);
+
+      await store.prune({ now: NOW }).catch(() => undefined);
+      await store.write("a.py", "one\n", { time: NOW, source: "you" }).catch(() => undefined);
+
+      expect((await readdir(outside)).sort()).toEqual(["index", "thesis.docx"]);
+      expect(await readdir(join(outside, "index"))).toEqual(["notes.txt"]);
+    });
+
+    // Linking a file needs extra rights on Windows; git checks such links out as plain files there.
+    test.skipIf(process.platform === "win32")(
+      "an index file linked outside is not appended to",
+      async () => {
+        await mkdir(join(root, ".lingr", "index"), { recursive: true });
+        await symlink(
+          join(outside, "thesis.docx"),
+          join(root, ".lingr", "index", `${sha256("a.py")}.jsonl`),
+        );
+        const store = new SnapshotStore(root);
+
+        await store.write("a.py", "one\n", { time: NOW, source: "you" }).catch(() => undefined);
+
+        expect(await readFile(join(outside, "thesis.docx"), "utf8")).toBe("my thesis");
+      },
+    );
   });
 });

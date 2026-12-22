@@ -4,6 +4,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   appendFile,
+  lstat,
   mkdir,
   readFile,
   readdir,
@@ -86,6 +87,25 @@ function parseIndex(text: string): IndexEntry[] {
 
 const lineBytes = (entry: IndexEntry): number => Buffer.byteLength(JSON.stringify(entry)) + 1;
 
+/**
+ * Whether `path` is missing or a real directory. A link could point outside the workspace,
+ * where Lingr would write and delete files that are not its own: a cloned repository can
+ * commit such links inside `.lingr/` before it is gitignored.
+ */
+const notLinked = async (path: string, directory: boolean): Promise<boolean> => {
+  const info = await lstat(path).catch(() => undefined);
+  if (info === undefined) return true;
+  return !info.isSymbolicLink() && (directory ? info.isDirectory() : info.isFile());
+};
+
+/** Thrown instead of using a store whose folders or files are links. */
+export class LinkedStoreError extends Error {
+  constructor(path: string) {
+    super(`Lingr does not use ${path} because it is a link or not a folder.`);
+    this.name = "LinkedStoreError";
+  }
+}
+
 const listDir = (dir: string): Promise<string[]> => readdir(dir).catch(() => []);
 
 const sizeOf = async (dir: string, name: string): Promise<number> =>
@@ -118,6 +138,10 @@ export class SnapshotStore {
    */
   write(path: string, content: string | Uint8Array, options: WriteOptions): Promise<void> {
     return this.#serial(async () => {
+      await this.#checkFolders();
+      if (!(await notLinked(this.#indexPath(path), false))) {
+        throw new LinkedStoreError(this.#indexPath(path));
+      }
       const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
       let text = await this.#readIndex(path);
       if (parseIndex(text).length === 0 && options.baseline) {
@@ -155,6 +179,9 @@ export class SnapshotStore {
   history(path: string): Promise<StoredSnapshot[]> {
     return this.#serial(async () => {
       const snapshots: StoredSnapshot[] = [];
+      if (!(await this.#safe()) || !(await notLinked(this.#indexPath(path), false))) {
+        return snapshots;
+      }
       for (const { time, hash, source } of parseIndex(await this.#readIndex(path))) {
         const object = await readFile(join(this.#dir, "objects", `${hash}.gz`)).catch(
           () => undefined,
@@ -172,6 +199,7 @@ export class SnapshotStore {
    */
   prune(options: PruneOptions): Promise<void> {
     return this.#serial(async () => {
+      await this.#checkFolders();
       const { now, maxAgeMs = MAX_AGE_MS, maxBytes = MAX_BYTES } = options;
       const indexDir = join(this.#dir, "index");
       const objectDir = join(this.#dir, "objects");
@@ -229,9 +257,22 @@ export class SnapshotStore {
   /** AC-12.4: deletes every snapshot. */
   clear(): Promise<void> {
     return this.#serial(async () => {
+      await this.#checkFolders();
       await rm(join(this.#dir, "index"), { recursive: true, force: true });
       await rm(join(this.#dir, "objects"), { recursive: true, force: true });
     });
+  }
+
+  /** `.lingr/` and its two folders, each missing or a real folder. */
+  async #safe(): Promise<boolean> {
+    for (const dir of [this.#dir, join(this.#dir, "index"), join(this.#dir, "objects")]) {
+      if (!(await notLinked(dir, true))) return false;
+    }
+    return true;
+  }
+
+  async #checkFolders(): Promise<void> {
+    if (!(await this.#safe())) throw new LinkedStoreError(this.#dir);
   }
 
   #readIndex(path: string): Promise<string> {
