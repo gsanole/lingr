@@ -54,6 +54,7 @@ export const WORKSPACE_FILES: Record<string, string> = {
 /** AC-13.1: files of the workspace folder that is not a git repository. */
 export const PLAIN_FILES: Record<string, string> = {
   "plain.py": "p1\np2\np3\n",
+  "expire.py": "e1\ne3\n",
 };
 
 /** AC-13.4: files committed in the repository whose git the tests break. */

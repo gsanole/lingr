@@ -11,9 +11,14 @@ import {
   activateLingr,
   closeAll,
   commit,
+  folderRoot,
+  inFolder,
   inWorkspace,
   lenses,
   open,
+  openFile,
+  resetSettings,
+  setSetting,
   setTextAndSave,
   sleep,
   untilLenses,
@@ -43,6 +48,25 @@ async function ghostsOf(path: string, current: string, now = Date.now()): Promis
 suite("FR-3 Session ghosts, end to end", () => {
   suiteSetup(activateLingr);
   teardown(closeAll);
+
+  test("AC-3.2: a session ghost goes away by itself once it is older than the look-back", async () => {
+    // The line was removed 58 s ago and the look-back is 1 minute: the ghost has 2 s left.
+    const now = Date.now();
+    const store = new SnapshotStore(folderRoot("plain"));
+    await store.write("expire.py", "e1\ne2\ne3\n", { time: now - 120_000, source: "you" });
+    await store.write("expire.py", "e1\ne3\n", { time: now - 58_000, source: "you" });
+    await setSetting("lingr", "sessionLookbackMinutes", 1);
+    try {
+      const editor = await openFile(inFolder("plain", "expire.py"));
+      await untilLenses(editor.document.uri, [
+        { line: 1, title: "⟲ 1 line removed · You · 1 min ago" },
+      ]);
+
+      await untilLenses(editor.document.uri, [], 8_000);
+    } finally {
+      await resetSettings();
+    }
+  });
 
   test("AC-3.1: lines that only belong to another branch are not ghosts after a branch switch", async () => {
     await untilWatcherLive();

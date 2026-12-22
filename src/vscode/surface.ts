@@ -4,6 +4,7 @@
 import * as vscode from "vscode";
 import { splitLines } from "../core/diff/diff";
 import { fileGhosts } from "../core/ghosts/file";
+import { sessionGhostsEnd } from "../core/ghosts/session";
 import { skipReason } from "../core/limits";
 import type { Settings } from "../core/settings";
 import type { FileNote } from "../core/status";
@@ -13,7 +14,7 @@ import type { Decorations } from "./decorations";
 import type { Folder, Folders } from "./folders";
 
 export type RefreshReason =
-  "open" | "save" | "revert" | "disk" | "git" | "settings" | "toggle" | "clear";
+  "open" | "save" | "revert" | "disk" | "git" | "settings" | "toggle" | "clear" | "expired";
 
 export interface RefreshEvent {
   uri: string;
@@ -44,6 +45,9 @@ export interface SurfaceOptions {
   now?: () => number;
 }
 
+/** A ghost's refresh runs this long after it passes the look-back. */
+const EXPIRY_MARGIN_MS = 100;
+
 const NOTHING: WorkingChanges = { incoming: [], removing: [] };
 
 export class Surface implements vscode.Disposable {
@@ -52,6 +56,8 @@ export class Surface implements vscode.Disposable {
   /** Per document: a refresh queued but not started yet, and the last one queued. */
   readonly #pending = new Map<string, Promise<void>>();
   readonly #tail = new Map<string, Promise<void>>();
+  /** Per document: the refresh due when its first session ghost passes the look-back. */
+  readonly #expiry = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #refreshed = new vscode.EventEmitter<RefreshEvent>();
   readonly onDidRefresh = this.#refreshed.event;
 
@@ -139,11 +145,14 @@ export class Surface implements vscode.Disposable {
 
   forget(document: vscode.TextDocument): void {
     this.#shown.delete(document.uri.toString());
+    this.#expire(document, undefined);
   }
 
   /** AC-11.3: removes every decoration and marker. */
   clear(): void {
     this.#shown.clear();
+    for (const timer of this.#expiry.values()) clearTimeout(timer);
+    this.#expiry.clear();
     for (const editor of vscode.window.visibleTextEditors) {
       this.#options.decorations.apply(editor, []);
     }
@@ -161,6 +170,7 @@ export class Surface implements vscode.Disposable {
     const current = document.getText();
     const skip = skipReason(current);
     if (skip !== undefined) {
+      this.#expire(document, undefined);
       this.#show(document, reason, started, {
         version,
         lines: splitLines(current),
@@ -170,6 +180,7 @@ export class Surface implements vscode.Disposable {
       });
       return;
     }
+    const now = (this.#options.now ?? Date.now)();
     const [working, ghosts] = await Promise.all([
       this.#working(folder, path, current),
       fileGhosts({
@@ -179,13 +190,15 @@ export class Surface implements vscode.Disposable {
           : undefined,
         path,
         current,
-        now: (this.#options.now ?? Date.now)(),
+        now,
         sessionLookbackMinutes: settings.sessionLookbackMinutes,
         commitLookback: settings.commitLookback,
       }),
     ]);
     // Lingr was turned off, or the document closed, while this ran.
     if (this.#gone(document)) return;
+    const end = sessionGhostsEnd(ghosts, settings.sessionLookbackMinutes);
+    this.#expire(document, end === undefined ? undefined : end - now);
     const note: FileNote | undefined = folder.inRepository
       ? undefined
       : { kind: folder.repository ? "git-failed" : "no-git" };
@@ -219,6 +232,26 @@ export class Surface implements vscode.Disposable {
     return (await folder.knows(path)) ? workingChanges(undefined, current) : NOTHING;
   }
 
+  /**
+   * AC-3.2: works the document out again in `ms`, when its first session ghost passes the
+   * look-back, so the ghost goes without waiting for an edit; undefined cancels it.
+   */
+  #expire(document: vscode.TextDocument, ms: number | undefined): void {
+    const key = document.uri.toString();
+    clearTimeout(this.#expiry.get(key));
+    this.#expiry.delete(key);
+    if (ms === undefined) return;
+    // Past the end, so the ghost is out of the look-back when the refresh reads the clock.
+    const timer = setTimeout(
+      () => {
+        this.#expiry.delete(key);
+        if (!this.#gone(document)) void this.refresh(document, "expired");
+      },
+      Math.max(0, ms) + EXPIRY_MARGIN_MS,
+    );
+    this.#expiry.set(key, timer);
+  }
+
   /** Lingr is off, or the document closed, so nothing should be shown for it. */
   #gone(document: vscode.TextDocument): boolean {
     return !this.#options.settings().enabled || document.isClosed;
@@ -229,6 +262,8 @@ export class Surface implements vscode.Disposable {
   }
 
   dispose(): void {
+    for (const timer of this.#expiry.values()) clearTimeout(timer);
+    this.#expiry.clear();
     this.#refreshed.dispose();
     this.#shown.clear();
   }
