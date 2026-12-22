@@ -182,9 +182,11 @@ export class Folders implements vscode.Disposable {
     });
     const workspace: Workspace = {
       root,
-      // While git fails, files are snapshotted as in a folder outside git (AC-13.4).
+      // While git fails, files are snapshotted for session ghosts (AC-13.4), still following
+      // the repository's ignore files (S-2).
       get repository(): Repository {
-        return repository && health.ok ? { kind: "git", git: health.git } : { kind: "none" };
+        if (!repository) return { kind: "none" };
+        return health.ok ? { kind: "git", git: health.git } : { kind: "git-failed" };
       },
       get exclude() {
         return exclude(workspaceFolder.uri);

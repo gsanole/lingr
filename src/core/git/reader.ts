@@ -267,7 +267,7 @@ export async function headVersion(
 
 /**
  * Whether `dir` is inside a git working tree: a `.git` in it or in a folder above it. Such a
- * folder follows git's rules (S-2), and stores nothing when git fails.
+ * folder follows git's ignore rules (S-2), even when git fails.
  */
 export async function insideGitRepository(dir: string): Promise<boolean> {
   for (let current = resolve(dir); ; current = dirname(current)) {

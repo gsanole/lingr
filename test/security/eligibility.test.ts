@@ -1,4 +1,4 @@
-import { symlink, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
@@ -32,6 +32,11 @@ function inGit(dir: string, exclude: readonly string[] = []): Workspace {
     repository: { kind: "git", git: gitRunner({ gitPath: "git", cwd: dir }) },
     exclude,
   };
+}
+
+/** A workspace in a git repository where git fails or is missing (AC-13.4). */
+function gitFailed(dir: string, exclude: readonly string[] = []): Workspace {
+  return { root: dir, repository: { kind: "git-failed" }, exclude };
 }
 
 /** A workspace that is not a git repository (AC-13.1). */
@@ -141,6 +146,87 @@ describe("S-2 to S-5 What is snapshotted", () => {
     };
 
     expect(reason(await readEligible(workspace, join(repo.dir, "a.py")))).toBe("git-failed");
+  });
+
+  describe("S-2 while git fails, so session ghosts still work (AC-13.4)", () => {
+    test("files .gitignore ignores are not snapshotted; others are", async () => {
+      const repo = await build(
+        fixture()
+          .commit(".gitignore", "build/\n*.log\n/local.cfg\nsecret-notes.txt\n")
+          .commit("app.py", "app\n")
+          .write("debug.log", "token=abc\n")
+          .write("src/deep/trace.LOG", "ignored\n")
+          .write("build/out.js", "ignored\n")
+          .write("local.cfg", "ignored\n")
+          .write("src/local.cfg", "not ignored: the pattern is anchored\n")
+          .write("docs/secret-notes.txt", "password=hunter2\n")
+          .write("new.py", "untracked\n"),
+      );
+      const workspace = gitFailed(repo.dir);
+      const check = async (path: string): Promise<string> =>
+        reason(await readEligible(workspace, path));
+
+      expect(await check("app.py")).toBe("eligible");
+      expect(await check("new.py")).toBe("eligible");
+      expect(await check("src/local.cfg")).toBe("eligible");
+      expect(await check("debug.log")).toBe("ignored");
+      expect(await check("src/deep/trace.LOG")).toBe("ignored");
+      expect(await check("build/out.js")).toBe("ignored");
+      expect(await check("local.cfg")).toBe("ignored");
+      expect(await check("docs/secret-notes.txt")).toBe("ignored");
+    });
+
+    test("nested .gitignore files, folder-only patterns, ** and .git/info/exclude apply", async () => {
+      const repo = await build(
+        fixture()
+          .commit("app/.gitignore", "cache/\n**/tmp/*.txt\nconfig/*.json\n")
+          .commit("app/main.py", "main\n")
+          .write("app/cache/data.txt", "ignored\n")
+          .write("app/x/y/tmp/a.txt", "ignored\n")
+          .write("app/config/keys.json", "ignored\n")
+          .write("app/other/config/keys.json", "not ignored: anchored to app/\n")
+          .write("cache", "a file, not a folder\n")
+          .write("local.txt", "ignored\n"),
+      );
+      await writeFile(join(repo.dir, ".git", "info", "exclude"), "# mine\nlocal.txt\n");
+      const workspace = gitFailed(repo.dir);
+      const check = async (path: string): Promise<string> =>
+        reason(await readEligible(workspace, path));
+
+      expect(await check("app/main.py")).toBe("eligible");
+      expect(await check("app/cache/data.txt")).toBe("ignored");
+      expect(await check("app/x/y/tmp/a.txt")).toBe("ignored");
+      expect(await check("app/config/keys.json")).toBe("ignored");
+      expect(await check("app/other/config/keys.json")).toBe("eligible");
+      expect(await check("cache")).toBe("eligible");
+      expect(await check("local.txt")).toBe("ignored");
+    });
+
+    test("a pattern that re-includes a file (!) is not applied, so the file stays ignored", async () => {
+      const repo = await build(
+        fixture().commit(".gitignore", "*.log\n!keep.log\n").write("keep.log", "maybe\n"),
+      );
+
+      expect(reason(await readEligible(gitFailed(repo.dir), "keep.log"))).toBe("ignored");
+    });
+
+    test("a workspace below the repository's top follows the .gitignore files above it", async () => {
+      const repo = await build(
+        fixture()
+          .commit(".gitignore", "*.secret\nsub/generated/\n")
+          .commit("sub/a.py", "a\n")
+          .write("sub/key.secret", "ignored\n")
+          .write("sub/generated/out.py", "ignored\n"),
+      );
+      await mkdir(join(repo.dir, "sub", "generated"), { recursive: true });
+      const workspace = gitFailed(join(repo.dir, "sub"));
+      const check = async (path: string): Promise<string> =>
+        reason(await readEligible(workspace, path));
+
+      expect(await check("a.py")).toBe("eligible");
+      expect(await check("key.secret")).toBe("ignored");
+      expect(await check("generated/out.py")).toBe("ignored");
+    });
   });
 
   test("S-2: outside a git repository, no file is ignored by git", async () => {
