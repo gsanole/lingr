@@ -70,6 +70,8 @@ export class Recorder {
   readonly #batches = new Map<string, () => void>();
   /** Work runs one step at a time, in the order events arrived. */
   #queue: Promise<void> = Promise.resolve();
+  /** Hash of each file's unsaved editor text last snapshotted, by workspace path (AC-7.4). */
+  readonly #unsaved = new Map<string, string>();
   /** The commit HEAD pointed at when each file was last snapshotted, by workspace path. */
   readonly #heads = new Map<string, string | undefined>();
   /** HEAD when the first event arrived, for files not snapshotted since. */
@@ -98,6 +100,7 @@ export class Recorder {
       const eligible = await readEligible(this.#options.workspace, file);
       if (!eligible.ok) return;
       this.#saved.set(eligible.path, sha256(eligible.content));
+      this.#unsaved.delete(eligible.path);
       await this.#write(eligible.path, eligible.content, "you");
     });
   }
@@ -145,8 +148,16 @@ export class Recorder {
     if (saved === hash) return;
     const unsaved = this.#options.unsaved?.(file);
     if (unsaved !== undefined) {
+      // Unsaved text already snapshotted is not the user's again: an agent writing the file
+      // twice would otherwise seem to have its first write undone by the user.
       const bytes = Buffer.from(unsaved, "utf8");
-      if (contentProblem(bytes) === undefined) await this.#write(eligible.path, bytes, "you");
+      const unsavedHash = sha256(bytes);
+      if (contentProblem(bytes) === undefined && this.#unsaved.get(eligible.path) !== unsavedHash) {
+        await this.#write(eligible.path, bytes, "you");
+        this.#unsaved.set(eligible.path, unsavedHash);
+      }
+    } else {
+      this.#unsaved.delete(eligible.path);
     }
     const checkedOut = await this.#checkedOut(eligible.path, eligible.content);
     await this.#write(eligible.path, eligible.content, checkedOut ? "baseline" : "external");

@@ -382,6 +382,30 @@ describe("D-5 Recording saves and disk changes", () => {
     ]);
   });
 
+  test("AC-7.4: unsaved edits are snapshotted again only once they change, so the agent's lines stay its own", async () => {
+    let buffer = "a\nb\nc\nmine\n";
+    const { recorder: r, scheduler } = recorder({ unsaved: () => buffer });
+    const external = async (text: string): Promise<void> => {
+      await writeFile(file("a.py"), text);
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+    };
+
+    await external("a\nb\nc\nfirst pass\n");
+    await external("a\nb\nc\nsecond pass\n");
+    buffer = "a\nb\nc\nmine, edited\n";
+    await external("a\nb\nc\nthird pass\n");
+
+    expect(await sources("a.py")).toEqual([
+      { text: "a\nb\nc\nmine\n", source: "you" },
+      { text: "a\nb\nc\nfirst pass\n", source: "external" },
+      { text: "a\nb\nc\nsecond pass\n", source: "external" },
+      { text: "a\nb\nc\nmine, edited\n", source: "you" },
+      { text: "a\nb\nc\nthird pass\n", source: "external" },
+    ]);
+  });
+
   test("AC-7.4: unsaved edits that may not be snapshotted are left out", async () => {
     const { recorder: r, scheduler } = recorder({ unsaved: () => "binary\u0000text\n" });
     await writeFile(file("a.py"), "agent\n");
