@@ -196,10 +196,21 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     report,
   });
   if (settings.enabled) surface.editorsChanged();
+  const tell = (message: string): void => {
+    void vscode.window.showInformationMessage(message);
+  };
   // Runs after activation returns, so it never delays startup (P-7).
-  void guarded(() =>
-    ignoreStores(localFolders(), (message) => {
-      void vscode.window.showInformationMessage(message);
+  void guarded(() => ignoreStores(localFolders(), tell));
+  // S-6: folders added later are snapshotted too, so their .gitignore lists .lingr/ as well.
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(({ added }) => {
+      const local = added.filter((folder) => folder.uri.scheme === "file");
+      void guarded(() =>
+        ignoreStores(
+          local.map((folder) => folder.uri.fsPath),
+          tell,
+        ),
+      );
     }),
   );
 
