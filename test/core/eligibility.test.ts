@@ -13,6 +13,18 @@ describe("FR-13 Edge cases: binary files", () => {
     expect(skipReason("PNG\u0000\u0001\u0002")).toEqual({ kind: "binary" });
   });
 
+  test("AC-13.2: a file whose bytes are binary is skipped, even when the editor decodes it as text", () => {
+    // UTF-16: VS Code shows the text, but its bytes hold NULs, so git and the snapshots call it binary.
+    const utf16 = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from("hello\nworld\n", "utf16le"),
+    ]);
+
+    expect(skipReason("hello\nworld\n", utf16)).toEqual({ kind: "binary" });
+    expect(skipReason("hello\nworld\n", Buffer.from("hello\nworld\n"))).toBeUndefined();
+    expect(skipReason("hello\n", Buffer.from(`${"a".repeat(8000)}\u0000`))).toBeUndefined();
+  });
+
   test("AC-13.2: text is not binary, and a NUL past the first 8,000 characters is not looked for", () => {
     expect(skipReason("plain text\n")).toBeUndefined();
     expect(skipReason(`${"a".repeat(8000)}\u0000`)).toBeUndefined();

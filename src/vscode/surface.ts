@@ -1,12 +1,13 @@
 // What open editors show: incoming lines (FR-1), being-removed lines and ghosts as CodeLens
 // markers (FR-2, FR-8). A file is worked out again when it is opened, saved, changed on disk,
 // or committed, and when settings change; never while the user types (P-1).
+import { open } from "node:fs/promises";
 import * as vscode from "vscode";
 import { splitLines } from "../core/diff/diff";
 import { fileGhosts } from "../core/ghosts/file";
 import { renamedFrom } from "../core/git/renames";
 import { sessionGhostsEnd } from "../core/ghosts/session";
-import { skipReason } from "../core/limits";
+import { BINARY_SCAN, skipReason } from "../core/limits";
 import type { Settings } from "../core/settings";
 import type { FileNote } from "../core/status";
 import { fileMarks, type Mark, type WorkingChanges, workingChanges } from "../core/surface/marks";
@@ -44,6 +45,21 @@ export interface SurfaceOptions {
   /** Files whose Lingr view is on screen: they count as shown too (FR-9). */
   viewSources?: () => readonly vscode.Uri[];
   now?: () => number;
+}
+
+/** The first bytes of the file on disk, which say whether it is binary; undefined if unreadable. */
+async function fileStart(file: string): Promise<Uint8Array | undefined> {
+  const handle = await open(file, "r").catch(() => undefined);
+  if (handle === undefined) return undefined;
+  try {
+    const buffer = new Uint8Array(BINARY_SCAN);
+    const { bytesRead } = await handle.read(buffer, 0, BINARY_SCAN, 0);
+    return buffer.subarray(0, bytesRead);
+  } catch {
+    return undefined;
+  } finally {
+    await handle.close();
+  }
 }
 
 /** A ghost's refresh runs this long after it passes the look-back. */
@@ -169,7 +185,7 @@ export class Surface implements vscode.Disposable {
     if (folder === undefined || path === undefined) return;
     const version = document.version;
     const current = document.getText();
-    const skip = skipReason(current);
+    const skip = skipReason(current, await fileStart(document.uri.fsPath));
     if (skip !== undefined) {
       this.#expire(document, undefined);
       this.#show(document, reason, started, {

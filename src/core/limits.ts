@@ -30,8 +30,13 @@ export function lineCount(content: string | Uint8Array): number {
   return last === LF || last === CR ? breaks : breaks + 1;
 }
 
-/** Why Lingr skips a file with this text, or undefined when it does not. */
-export function skipReason(text: string): Skip | undefined {
+/**
+ * Why Lingr skips a file with this text, or undefined when it does not. `bytes`, the start of
+ * the file as stored, decides binary when given: an editor may decode bytes git and the
+ * snapshots call binary, such as UTF-16, into text with no NUL (AC-13.2).
+ */
+export function skipReason(text: string, bytes?: Uint8Array): Skip | undefined {
+  if (bytes !== undefined && bytes.subarray(0, BINARY_SCAN).includes(0)) return { kind: "binary" };
   if (text.slice(0, BINARY_SCAN).includes("\u0000")) return { kind: "binary" };
   const lines = lineCount(text);
   return lines > MAX_LINES ? { kind: "too-long", lines } : undefined;

@@ -119,6 +119,20 @@ suite("FR-13 Edge cases", () => {
     assert.deepEqual(await history("edge/image.png"), []);
   });
 
+  test("AC-13.2: a UTF-16 file the editor shows as text is skipped as binary", async () => {
+    await writeFile(
+      inWorkspace("edge/utf16.txt"),
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("hello\nworld\n", "utf16le")]),
+    );
+    const editor = await open("edge/utf16.txt");
+    const uri = editor.document.uri;
+
+    await until(() => Promise.resolve(lingr.shown(uri)?.note?.kind === "binary"));
+    assert.equal(lingr.statusBar().text, "$(history) Lingr · Skipped");
+    assert.deepEqual(lingr.shown(uri)?.incoming, []);
+    assert.deepEqual(lingr.shown(uri)?.marks, []);
+  });
+
   test("AC-13.3: a file over 10,000 lines is skipped and the status bar explains why", async () => {
     const editor = await open("edge/long.py");
     const uri = editor.document.uri;
