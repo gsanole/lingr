@@ -352,6 +352,21 @@ describe("FR-12 Snapshot store", () => {
     expect(await timesOf("f3.py")).toContain(NOW + 59 - ((59 - 3) % 7));
   });
 
+  test("AC-12.3: during a session the age limit is applied again at most once an hour", async () => {
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "one\n", { time: NOW, source: "you" });
+    await store.history("a.py");
+    // An old snapshot added within the hour stays until the next prune is due.
+    await store.write("old.py", "old\n", { time: NOW - 8 * DAY, source: "you" });
+    await store.write("a.py", "two\n", { time: NOW + 59 * 60_000, source: "you" });
+    await store.history("a.py");
+    expect(await timesOf("old.py")).toEqual([NOW - 8 * DAY]);
+
+    await store.write("a.py", "three\n", { time: NOW + 61 * 60_000, source: "you" });
+    await store.history("a.py");
+    expect(await timesOf("old.py")).toEqual([]);
+  });
+
   test("AC-12.3: snapshots that pass 7 days during a session are deleted", async () => {
     const store = new SnapshotStore(root);
     await store.write("old.py", "old\n", { time: NOW - 8 * DAY, source: "you" });

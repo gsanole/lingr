@@ -54,6 +54,48 @@ describe("FR-3, FR-4 Ghosts of one file", () => {
     ]);
   });
 
+  test("AC-3.2: ghosts are placed the same when snapshots older than the look-back are not read", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const store = new SnapshotStore(root);
+    const saves: [string, number][] = [
+      ["top\nA\nB\nmid\nC\nend\n", 200],
+      ["top\nB\nmid\nC\nend\nnew\n", 120],
+      ["top\nmid\nC\nend\nnew\n", 90],
+      ["top\nmid\nend\nnew\n", 30],
+    ];
+    for (const [text, minutesAgo] of saves) {
+      await store.write("a.py", text, { time: NOW - minutesAgo * MINUTE, source: "you" });
+    }
+    const current = "top\nmid\nadded\nend\nnew\n";
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current });
+    const everything = await fileGhosts({
+      ...options,
+      store: { history: (path) => store.history(path) },
+      path: "a.py",
+      current,
+    });
+
+    expect(ghosts).toEqual(everything);
+    expect(ghosts.map((g) => [g.text, g.anchor])).toEqual([["C", 1]]);
+  });
+
+  test("AC-3.1: a branch switch just before the look-back still starts the history again", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const store = new SnapshotStore(root);
+    await store.write("a.py", "a\nother\nb\n", { time: NOW - 120 * MINUTE, source: "you" });
+    await store.write("a.py", "a\nb\nc\n", { time: NOW - 70 * MINUTE, source: "baseline" });
+    await store.write("a.py", "a\nc\n", { time: NOW - 10 * MINUTE, source: "you" });
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current: "a\nc\n" });
+
+    expect(ghosts.map((g) => [g.text, g.anchor, g.removedAt])).toEqual([
+      ["b", 0, NOW - 10 * MINUTE],
+    ]);
+  });
+
   test("AC-7.2: a session ghost keeps the source of the save that removed it", async () => {
     const root = await mkdtemp(join(tmpdir(), "lingr-ghosts-"));
     cleanups.push(() => rm(root, { recursive: true, force: true }));

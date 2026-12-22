@@ -199,6 +199,34 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("a.py")).toEqual([{ text: "two\n", source: "external" }]);
   });
 
+  test("T-7: a write made while a batch waits for quiet is still caught by its modified time", async () => {
+    let modified = 0;
+    const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
+    await writeFile(file("a.py"), "one\n");
+    modified = clock - 120;
+    r.changed(file("a.py"));
+    clock += BATCH_MS;
+    await writeFile(file("a.py"), "two\n");
+    modified = clock - 70;
+    scheduler.fire();
+    await r.idle();
+
+    // A third write lands just before the batch is due again; its report comes later.
+    clock += 200;
+    await writeFile(file("a.py"), "three\n");
+    modified = clock;
+    r.changed(file("a.py"));
+    clock += 30;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+
+    clock += BATCH_MS;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([{ text: "three\n", source: "external" }]);
+  });
+
   test("T-7: a file whose modified time is unknown or ahead of the clock is recorded when its batch is due", async () => {
     for (const modified of [undefined, clock + 10_000]) {
       const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
