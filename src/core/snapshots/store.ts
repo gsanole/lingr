@@ -30,8 +30,9 @@ export const MAX_BYTES = 100_000_000;
 const OBJECT_NAME = /^[0-9a-f]{64}\.gz$/;
 
 /**
- * Who wrote a snapshot. "baseline" marks a file's git HEAD version, stored before its first
- * snapshot (D-5); it starts the file's history and never removes a line itself.
+ * Who wrote a snapshot. "baseline" marks a file's git HEAD version: stored before its first
+ * snapshot (D-5), or when git checked out another commit (AC-3.1). It starts the file's
+ * history again and never removes a line itself.
  */
 export type SnapshotSource = Source | "baseline";
 
@@ -53,7 +54,7 @@ export interface StoredSnapshot {
 
 export interface WriteOptions {
   time: number;
-  source: Source;
+  source: SnapshotSource;
   /** The file's git HEAD version, stored first when the file has no snapshot yet. */
   baseline?: () => Promise<string | undefined>;
 }

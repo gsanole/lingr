@@ -107,6 +107,41 @@ describe("FR-3, FR-4 Ghosts of one file", () => {
     });
   });
 
+  test("AC-3.1: lines that vanish when git checks out another commit are not session ghosts", async () => {
+    // A branch switch is stored as a new baseline: the file's history starts again there.
+    const dir = await mkdtemp(join(tmpdir(), "lingr-switch-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const store = new SnapshotStore(dir);
+    const write = (text: string, source: "you" | "external" | "baseline", minutesAgo: number) =>
+      store.write("a.py", text, { time: NOW - minutesAgo * MINUTE, source });
+    await write("one\ntwo\nmain\n", "baseline", 9);
+    await write("one\nmain\n", "you", 8);
+    await write("one\nfeature\n", "baseline", 7);
+    await write("one\n", "external", 6);
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current: "one\n" });
+
+    // "two" was removed before the switch, "main" by the switch: neither shows.
+    expect(ghosts.map((ghost) => [ghost.text, ghost.attribution])).toEqual([
+      ["feature", { kind: "session", source: "external" }],
+    ]);
+  });
+
+  test("AC-3.1: after a branch switch, lines removed on the new branch are session ghosts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lingr-switch-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const store = new SnapshotStore(dir);
+    await store.write("a.py", "one\nmain\n", { time: NOW - 9 * MINUTE, source: "baseline" });
+    await store.write("a.py", "one\nf1\nf2\n", { time: NOW - 5 * MINUTE, source: "baseline" });
+    await store.write("a.py", "one\nf2\n", { time: NOW - 2 * MINUTE, source: "you" });
+
+    const ghosts = await fileGhosts({ ...options, store, path: "a.py", current: "one\nf2\n" });
+
+    expect(ghosts.map((ghost) => [ghost.text, ghost.anchor, ghost.attribution])).toEqual([
+      ["f1", 0, { kind: "session", source: "you" }],
+    ]);
+  });
+
   test("AC-3.1: outside a git repository, or before the first commit, only session ghosts show", async () => {
     const { dir } = await repo(fixture().write("a.py", "a\n"));
     const store = new SnapshotStore(dir);

@@ -95,6 +95,47 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("a.py")).toEqual([{ text: "a\n", source: "external" }]);
   });
 
+  test("AC-3.1: a file git rewrites to the text of a HEAD that moved is a new baseline, not External", async () => {
+    const heads: Record<string, string> = { main: "a\nb\nc\n", feature: "a\nfeature\n" };
+    let head = "main";
+    const { recorder: r, scheduler } = recorder({
+      head: () => Promise.resolve(head),
+      baseline: () => Promise.resolve(heads[head]),
+    });
+    const external = async (text: string): Promise<void> => {
+      await writeFile(file("a.py"), text);
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+    };
+
+    await external("a\nb\nc\nagent\n");
+    // git checkout feature: the file now holds the new HEAD's text.
+    head = "feature";
+    await external("a\nfeature\n");
+    // The agent restores HEAD's text itself, with HEAD unchanged: that is still External.
+    await external("a\nfeature\nmore\n");
+    await external("a\nfeature\n");
+
+    expect(await sources("a.py")).toEqual([
+      { text: "a\nb\nc\n", source: "baseline" },
+      { text: "a\nb\nc\nagent\n", source: "external" },
+      { text: "a\nfeature\n", source: "baseline" },
+      { text: "a\nfeature\nmore\n", source: "external" },
+      { text: "a\nfeature\n", source: "external" },
+    ]);
+  });
+
+  test("AC-3.1: without a HEAD, a disk change that matches nothing in git stays External", async () => {
+    const { recorder: r, scheduler } = recorder({ head: () => Promise.resolve(undefined) });
+    await writeFile(file("a.py"), "a\n");
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "a\n", source: "external" }]);
+  });
+
   test("T-7: external writes to one file are batched until it is quiet for 300 ms", async () => {
     const { recorder: r, scheduler } = recorder();
     for (const text of ["one\n", "two\n", "three\n"]) {

@@ -8,8 +8,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { contentProblem, readEligible, type Workspace } from "../eligibility";
-import type { Source } from "../model";
-import { STORE_DIR, type SnapshotStore } from "./store";
+import { STORE_DIR, type SnapshotSource, type SnapshotStore } from "./store";
 
 /** External writes to one file are batched until it is quiet this long (D-5). */
 export const BATCH_MS = 300;
@@ -22,6 +21,8 @@ export interface RecorderOptions {
   workspace: Workspace;
   /** The file's git HEAD version, if it has one (D-5). */
   baseline: (path: string) => Promise<string | undefined>;
+  /** The commit HEAD points at; undefined outside git or before the first commit. */
+  head?: () => Promise<string | undefined>;
   now?: () => number;
   /** Runs `action` after `ms` milliseconds; returns a function that cancels it. */
   schedule?: (action: () => void, ms: number) => () => void;
@@ -69,6 +70,10 @@ export class Recorder {
   readonly #batches = new Map<string, () => void>();
   /** Work runs one step at a time, in the order events arrived. */
   #queue: Promise<void> = Promise.resolve();
+  /** The commit HEAD pointed at when each file was last snapshotted, by workspace path. */
+  readonly #heads = new Map<string, string | undefined>();
+  /** HEAD when the first event arrived, for files not snapshotted since. */
+  #startHead: Promise<string | undefined> | undefined;
 
   constructor(options: RecorderOptions) {
     this.#options = options;
@@ -77,6 +82,7 @@ export class Recorder {
   /** The editor is about to write `file`: its disk change waits for `saved` (D-5). */
   saving(file: string): void {
     if (!this.#active()) return;
+    this.#startHead ??= this.#head();
     this.#saving.set(this.#absolute(file), this.#now() + SAVE_WAIT_MS);
   }
 
@@ -85,6 +91,7 @@ export class Recorder {
    * recorded, or found not eligible; errors go to `report`.
    */
   saved(file: string): Promise<void> {
+    this.#startHead ??= this.#head();
     return this.#enqueue(async () => {
       this.#saving.delete(this.#absolute(file));
       if (!this.#active()) return;
@@ -98,6 +105,7 @@ export class Recorder {
   /** `file` changed on disk. Recorded once it has been quiet for 300 ms. */
   changed(file: string): void {
     if (!this.#active()) return;
+    this.#startHead ??= this.#head();
     const absolute = this.#absolute(file);
     const first = relative(resolve(this.#options.workspace.root), absolute).split(sep)[0] ?? "";
     if (UNWATCHED.has(first.toLowerCase())) return;
@@ -140,8 +148,26 @@ export class Recorder {
       const bytes = Buffer.from(unsaved, "utf8");
       if (contentProblem(bytes) === undefined) await this.#write(eligible.path, bytes, "you");
     }
-    await this.#write(eligible.path, eligible.content, "external");
+    const checkedOut = await this.#checkedOut(eligible.path, eligible.content);
+    await this.#write(eligible.path, eligible.content, checkedOut ? "baseline" : "external");
     this.#options.recorded?.(file);
+  }
+
+  /**
+   * AC-3.1: whether git wrote `content` by checking out another commit, as in a branch switch:
+   * HEAD moved since the file was last snapshotted, and the file now holds HEAD's version.
+   */
+  async #checkedOut(path: string, content: Uint8Array): Promise<boolean> {
+    const head = await this.#head();
+    const before = this.#heads.has(path) ? this.#heads.get(path) : await this.#startHead;
+    // Without git, or before the first commit, nothing is checked out.
+    if (head === undefined || before === undefined || head === before) return false;
+    const text = await this.#options.baseline(path);
+    return text !== undefined && Buffer.from(text, "utf8").equals(content);
+  }
+
+  #head(): Promise<string | undefined> {
+    return Promise.resolve(this.#options.head?.()).catch(() => undefined);
   }
 
   /** (Re)starts the batch of `file`, an absolute path, to be recorded after `ms`. */
@@ -173,13 +199,14 @@ export class Recorder {
     return resolve(this.#options.workspace.root, file);
   }
 
-  #write(path: string, content: Uint8Array, source: Source): Promise<void> {
+  async #write(path: string, content: Uint8Array, source: SnapshotSource): Promise<void> {
     const time = this.#now();
-    return this.#options.store.write(path, content, {
+    await this.#options.store.write(path, content, {
       time,
       source,
       baseline: () => this.#options.baseline(path),
     });
+    this.#heads.set(path, await this.#head());
   }
 
   #enqueue(step: () => Promise<void>): Promise<void> {

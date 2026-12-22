@@ -205,6 +205,7 @@ export class Folders implements vscode.Disposable {
           store,
           workspace,
           baseline: (path) => self.headText(path),
+          head: () => self.head(),
           unsaved: unsavedText,
           active: enabled,
           recorded,

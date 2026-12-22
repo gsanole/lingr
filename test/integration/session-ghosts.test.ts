@@ -6,12 +6,19 @@ import { CommitReader } from "../../src/core/git/reader";
 import { gitRunner } from "../../src/core/git/runner";
 import type { Ghost } from "../../src/core/model";
 import { SnapshotStore } from "../../src/core/snapshots/store";
+import { writeFile } from "node:fs/promises";
 import {
   activateLingr,
   closeAll,
+  commit,
+  inWorkspace,
+  lenses,
   open,
   setTextAndSave,
+  sleep,
+  untilLenses,
   untilSnapshot,
+  untilWatcherLive,
   workspaceRoot,
 } from "./workspace";
 
@@ -36,6 +43,31 @@ async function ghostsOf(path: string, current: string, now = Date.now()): Promis
 suite("FR-3 Session ghosts, end to end", () => {
   suiteSetup(activateLingr);
   teardown(closeAll);
+
+  test("AC-3.1: lines that only belong to another branch are not ghosts after a branch switch", async () => {
+    await untilWatcherLive();
+    const git = (...args: string[]) => run("git", args, { cwd: workspaceRoot() });
+    const original = (await git("rev-parse", "--abbrev-ref", "HEAD")).stdout.trim();
+    const editor = await open("switch/a.py");
+    try {
+      await git("checkout", "-q", "-b", "lingr-switch");
+      await writeFile(inWorkspace("switch/a.py"), "s1\ns2\nfeature\n");
+      await commit(["switch/a.py"], "Feature line");
+      await sleep(1_000);
+
+      // Back and forth: git rewrites the file each time.
+      await git("checkout", "-q", original);
+      await sleep(1_500);
+      assert.deepEqual(await lenses(editor.document.uri), []);
+      await git("checkout", "-q", "lingr-switch");
+      await sleep(1_500);
+      assert.deepEqual(await lenses(editor.document.uri), []);
+    } finally {
+      await git("checkout", "-q", original);
+      await git("branch", "-q", "-D", "lingr-switch");
+    }
+    await untilLenses(editor.document.uri, []);
+  });
 
   test("AC-3.1: a line removed between two saves is a session ghost", async () => {
     const editor = await open("session/removed.py");

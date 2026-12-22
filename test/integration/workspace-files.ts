@@ -25,6 +25,7 @@ export const WORKSPACE_FILES: Record<string, string> = {
   "settings/session.py": "k1\nk2\n",
   "settings/commit.py": "m1\nm2\nm3\n",
   "settings/background.py": "n1\nn2\nn3\n",
+  "switch/a.py": "s1\ns2\n",
   "palette/colors.py": "c1\nc2\n",
   "toggle/toggle.py": "t1\nt2\n",
   "view/open.py": "o1\no2\n",
