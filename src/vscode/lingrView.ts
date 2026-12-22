@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { describeMark } from "../core/attribution/describe";
 import { splitLines } from "../core/diff/diff";
 import { renamedPath } from "../core/view/rename";
+import { learnedRevealOffset } from "../core/view/scroll";
 import { colorsFor, type PaletteName } from "../core/palette";
 import type { Settings } from "../core/settings";
 import {
@@ -367,8 +368,13 @@ export class LingrView
   }
 
   #scrollTo(editor: vscode.TextEditor, line: number, retried = false): void {
-    if (editor.visibleRanges[0]?.start.line === line) return;
-    clearTimeout(this.#scrolling.get(editor)?.settle);
+    const pending = this.#scrolling.get(editor);
+    if (editor.visibleRanges[0]?.start.line === line) {
+      // Already there, but still settling from an earlier target: this one replaces it.
+      if (pending !== undefined) Object.assign(pending, { line, retried });
+      return;
+    }
+    clearTimeout(pending?.settle);
     this.#scrolling.set(editor, {
       line,
       retried,
@@ -387,7 +393,15 @@ export class LingrView
     this.#scrolling.delete(editor);
     const top = editor.visibleRanges[0]?.start.line;
     if (top === undefined || top === target.line || target.retried) return;
-    this.#revealOffset += target.line - top;
+    const learned = learnedRevealOffset(this.#revealOffset, {
+      target: target.line,
+      top,
+      bottom: editor.visibleRanges.at(-1)?.end.line ?? 0,
+      lastLine: editor.document.lineCount - 1,
+    });
+    // An editor at its first or last line could not go further: it is left where it is.
+    if (learned === this.#revealOffset) return;
+    this.#revealOffset = learned;
     this.#scrollTo(editor, target.line, true);
   }
 
