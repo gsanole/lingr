@@ -227,6 +227,32 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("a.py")).toEqual([{ text: "mine\n", source: "you" }]);
   });
 
+  test("AC-7.2: a save that starts while an earlier disk change is being read is not External", async () => {
+    // The watcher reports an agent's write late. While the recorder reads the file, the
+    // editor starts a save and writes it: what the recorder reads is the save, not the agent.
+    let saveStarted = false;
+    const { recorder: r, scheduler } = recorder({
+      modified: async () => {
+        if (!saveStarted) {
+          saveStarted = true;
+          r.saving(file("a.py"));
+          await writeFile(file("a.py"), "mine\n");
+        }
+        return undefined;
+      },
+    });
+    await writeFile(file("a.py"), "agent\n");
+    r.changed(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+
+    await r.saved(file("a.py"));
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "mine\n", source: "you" }]);
+  });
+
   test("AC-7.3: a save that never completes holds back disk changes for at most 5 s", async () => {
     const { recorder: r, scheduler } = recorder();
     r.saving("a.py");

@@ -111,8 +111,7 @@ export class Recorder {
 
   async #external(file: string): Promise<void> {
     if (!this.#active()) return;
-    const saving = this.#saving.get(file);
-    if (saving !== undefined && saving > this.#now()) {
+    if (this.#savingNow(file)) {
       // The editor's save of this file is not recorded yet: look again once it may be.
       this.changed(file);
       return;
@@ -126,6 +125,11 @@ export class Recorder {
       return;
     }
     const eligible = await readEligible(this.#options.workspace, file);
+    if (this.#savingNow(file)) {
+      // The editor began a save while the file was read, so what was read may be that save.
+      this.changed(file);
+      return;
+    }
     if (!eligible.ok) return;
     const hash = sha256(eligible.content);
     const saved = this.#saved.get(eligible.path);
@@ -149,6 +153,12 @@ export class Recorder {
       void this.#enqueue(() => this.#external(file));
     }, ms);
     this.#batches.set(file, cancel);
+  }
+
+  /** Whether an editor save of `file` has begun and still holds back its disk changes. */
+  #savingNow(file: string): boolean {
+    const saving = this.#saving.get(file);
+    return saving !== undefined && saving > this.#now();
   }
 
   #active(): boolean {
