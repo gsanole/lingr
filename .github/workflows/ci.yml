@@ -28,6 +28,12 @@ jobs:
         run: npm audit --audit-level=high
       - name: Package the way a release does (T-7)
         run: npx vsce package --no-dependencies --pre-release --out lingr.vsix
+      - name: Keep the package for download
+        uses: actions/upload-artifact@v7
+        with:
+          name: lingr-vsix
+          path: lingr.vsix
+          if-no-files-found: error
 
   test:
     name: Tests (${{ matrix.os }}, VS Code ${{ matrix.vscode }})
