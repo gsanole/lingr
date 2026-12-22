@@ -38,7 +38,7 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match package.json version"; exit 1; }
           if [ "$tag" != "$version" ]; then echo "flags=--pre-release" >> "$GITHUB_OUTPUT"; fi
       - name: Package
-        run: npx vsce package ${{ steps.version.outputs.flags }} --out lingr.vsix
+        run: npx vsce package --no-dependencies ${{ steps.version.outputs.flags }} --out lingr.vsix
       - name: Publish to the VS Code Marketplace
         run: npx vsce publish ${{ steps.version.outputs.flags }} --packagePath lingr.vsix
         env:

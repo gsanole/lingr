@@ -26,6 +26,8 @@ jobs:
         run: npm run traceability:release
       - name: Dependency scan (S-8)
         run: npm audit --audit-level=high
+      - name: Package the way a release does (T-7)
+        run: npx vsce package --no-dependencies --pre-release --out lingr.vsix
 
   test:
     name: Tests (${{ matrix.os }}, VS Code ${{ matrix.vscode }})
