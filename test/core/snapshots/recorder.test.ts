@@ -174,6 +174,31 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("a.py")).toEqual([{ text: "two\n", source: "external" }]);
   });
 
+  test("T-7: a late watcher event does not hold back a batch already waiting for its file to be quiet", async () => {
+    // An agent writing every 350 ms: the watcher reports each write about 120 ms late. Were
+    // each late report to restart the batch, nothing would be recorded until the agent stops.
+    let modified = 0;
+    const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
+    await writeFile(file("a.py"), "one\n");
+    modified = clock - 120;
+    r.changed(file("a.py"));
+    clock += BATCH_MS;
+    await writeFile(file("a.py"), "two\n");
+    modified = clock - 70;
+    scheduler.fire();
+    await r.idle();
+
+    // The report of the write of "two" arrives while the batch waits for 230 ms of quiet.
+    clock += 50;
+    r.changed(file("a.py"));
+    expect(scheduler.delays).toEqual([BATCH_MS, BATCH_MS - 70]);
+    clock += 180;
+    scheduler.fire();
+    await r.idle();
+
+    expect(await sources("a.py")).toEqual([{ text: "two\n", source: "external" }]);
+  });
+
   test("T-7: a file whose modified time is unknown or ahead of the clock is recorded when its batch is due", async () => {
     for (const modified of [undefined, clock + 10_000]) {
       const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });

@@ -68,6 +68,8 @@ export class Recorder {
   readonly #saving = new Map<string, number>();
   /** Pending batch of each file, by absolute path. */
   readonly #batches = new Map<string, () => void>();
+  /** Files whose batch waits for the quiet their last write's modified time asks for. */
+  readonly #quieting = new Set<string>();
   /** Work runs one step at a time, in the order events arrived. */
   #queue: Promise<void> = Promise.resolve();
   /** Hash of each file's unsaved editor text last snapshotted, by workspace path (AC-7.4). */
@@ -112,6 +114,9 @@ export class Recorder {
     const absolute = this.#absolute(file);
     const first = relative(resolve(this.#options.workspace.root), absolute).split(sep)[0] ?? "";
     if (UNWATCHED.has(first.toLowerCase())) return;
+    // A batch waiting for quiet already knows of this write from its modified time: the late
+    // report of that write must not start the wait again (T-7).
+    if (this.#quieting.has(absolute) && this.#batches.has(absolute)) return;
     this.#batch(absolute, BATCH_MS);
   }
 
@@ -132,9 +137,13 @@ export class Recorder {
     const quiet = written === undefined ? BATCH_MS : this.#now() - written;
     if (quiet >= 0 && quiet < BATCH_MS) {
       // A write the watcher has not reported yet: wait until the file is quiet for 300 ms.
-      if (!this.#batches.has(file)) this.#batch(file, BATCH_MS - quiet);
+      if (!this.#batches.has(file)) {
+        this.#batch(file, BATCH_MS - quiet);
+        this.#quieting.add(file);
+      }
       return;
     }
+    this.#quieting.delete(file);
     const eligible = await readEligible(this.#options.workspace, file);
     if (this.#savingNow(file)) {
       // The editor began a save while the file was read, so what was read may be that save.
