@@ -2,9 +2,10 @@
 // passes every rule: inside the workspace after symlinks are resolved, not Lingr's or git's
 // own files, not a blocklisted secret (S-3), not excluded (S-4) and not ignored by git (S-2).
 // Its content is then checked for size and binary data (S-5) and its line count (AC-13.3).
-import { type FileHandle, open, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { type FileHandle, open, readFile, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Git } from "./git/runner";
+import { repositoryTopOf } from "./git/reader";
 import { BINARY_SCAN, lineCount, MAX_LINES } from "./limits";
 
 /** S-5: files over 1 MB are never snapshotted. MB is read as 1,000,000 bytes. */
@@ -210,16 +211,7 @@ async function ignoredWithoutGit(root: string, path: string): Promise<boolean> {
 
 /** The folder holding `.git`, at or above `dir`; `dir` itself when there is none. */
 async function repositoryTop(dir: string): Promise<string> {
-  for (let current = dir; ; current = dirname(current)) {
-    if (
-      await stat(join(current, ".git")).then(
-        () => true,
-        () => false,
-      )
-    )
-      return current;
-    if (dirname(current) === current) return dir;
-  }
+  return (await repositoryTopOf(dir)) ?? dir;
 }
 
 interface IgnoreRule {

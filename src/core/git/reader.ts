@@ -1,6 +1,6 @@
 // Commit reader (FR-4): the last N commits that touched a file, each read once and cached.
 import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { normalizeLine } from "../diff/diff";
 import { commitGhosts, type CommitVersion } from "../ghosts/commits";
@@ -266,19 +266,53 @@ export async function headVersion(
 }
 
 /**
- * Whether `dir` is inside a git working tree: a `.git` in it or in a folder above it. Such a
- * folder follows git's ignore rules (S-2), even when git fails.
+ * Whether `dir` is inside a git working tree: a `.git` in it or in a folder above it that
+ * holds a repository, or names one. Such a folder follows git's ignore rules (S-2), even when
+ * git fails. An empty or stray `.git` is not a repository, as git itself says (AC-13.1).
  */
 export async function insideGitRepository(dir: string): Promise<boolean> {
+  return (await repositoryTopOf(dir)) !== undefined;
+}
+
+/** The top of the git working tree holding `dir`; undefined when there is none. */
+export async function repositoryTopOf(dir: string): Promise<string | undefined> {
   for (let current = resolve(dir); ; current = dirname(current)) {
-    if (
-      await stat(join(current, ".git")).then(
-        () => true,
-        () => false,
-      )
-    ) {
-      return true;
-    }
-    if (dirname(current) === current) return false;
+    if (await holdsRepository(join(current, ".git"))) return current;
+    if (dirname(current) === current) return undefined;
   }
+}
+
+/** A `.git` folder that holds a repository, or a `.git` file naming one, as a worktree has. */
+async function holdsRepository(dotGit: string): Promise<boolean> {
+  const kind = await stat(dotGit).then(
+    (found) => (found.isDirectory() ? "folder" : "file"),
+    () => undefined,
+  );
+  if (kind === "folder") return isGitDirectory(dotGit);
+  if (kind !== "file") return false;
+  const named = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(dotGit, "utf8").catch(() => ""));
+  return named?.[1] !== undefined && isGitDirectory(resolve(dirname(dotGit), named[1]));
+}
+
+/**
+ * Git's own test: a HEAD file and the objects and refs folders, which a linked worktree keeps
+ * in the folder its `commondir` names. HEAD's text is not checked: a broken HEAD is a
+ * repository whose git fails (AC-13.4).
+ */
+async function isGitDirectory(dir: string): Promise<boolean> {
+  const common = await readFile(join(dir, "commondir"), "utf8").then(
+    (text) => resolve(dir, text.trim()),
+    () => dir,
+  );
+  const is = (path: string, folder: boolean) =>
+    stat(path).then(
+      (found) => found.isDirectory() === folder,
+      () => false,
+    );
+  const found = await Promise.all([
+    is(join(dir, "HEAD"), false),
+    is(join(common, "objects"), true),
+    is(join(common, "refs"), true),
+  ]);
+  return found.every(Boolean);
 }

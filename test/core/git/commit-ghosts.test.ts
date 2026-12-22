@@ -1,6 +1,8 @@
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   CommitReader,
@@ -249,6 +251,35 @@ describe("D-5 HEAD baseline", () => {
     const repo = await build(fixture().write("a.py", "a\n"));
 
     expect(await headVersion(gitRunner({ gitPath: "git", cwd: repo.dir }), "a.py")).toBeUndefined();
+  });
+
+  test("AC-13.1: an empty or stray .git is not a repository, as git itself says", async () => {
+    const outside = await realpath(await mkdtemp(join(tmpdir(), "lingr-nogit-")));
+    try {
+      await mkdir(join(outside, "empty", ".git"), { recursive: true });
+      await mkdir(join(outside, "stray"), { recursive: true });
+      await writeFile(join(outside, "stray", ".git"), "not a link to a repository\n");
+      await mkdir(join(outside, "half", ".git", "refs"), { recursive: true });
+      await writeFile(join(outside, "half", ".git", "HEAD"), "ref: refs/heads/main\n");
+
+      expect(await insideGitRepository(join(outside, "empty"))).toBe(false);
+      expect(await insideGitRepository(join(outside, "stray"))).toBe(false);
+      expect(await insideGitRepository(join(outside, "half"))).toBe(false);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("AC-13.1: a linked worktree, whose .git is a file naming its repository, is a repository", async () => {
+    const repo = await build(fixture().commit("a.py", "a\n"));
+    const linked = join(await realpath(await mkdtemp(join(tmpdir(), "lingr-wt-"))), "wt");
+    try {
+      await promisify(execFile)("git", ["worktree", "add", "-q", linked], { cwd: repo.dir });
+
+      expect(await insideGitRepository(linked)).toBe(true);
+    } finally {
+      await rm(dirname(linked), { recursive: true, force: true });
+    }
   });
 
   test("S-2: a folder inside a git repository uses git's rules; one outside has none", async () => {
