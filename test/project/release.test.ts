@@ -1,11 +1,17 @@
 import { execFile } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
 
 // T-7 pre-release: what the Marketplace and Open VSX listings show, and what the .vsix holds.
 
 const run = promisify(execFile);
+
+const exists = (path: string): Promise<boolean> =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
 
 /** A text file with its line endings as LF, as Windows checkouts may turn them into CRLF. */
 const readText = async (path: string): Promise<string> =>
@@ -116,6 +122,8 @@ describe("T-7 Pre-release listing and package", () => {
     "T-7: the .vsix holds only the bundle, the manifest, the icon and the docs",
     { timeout: 60_000 },
     async () => {
+      // vsce lists only files that exist: CI runs these tests before the bundle is built.
+      if (!(await exists("dist/extension.js"))) await run(process.execPath, ["esbuild.mjs"]);
       const { stdout } = await run(
         process.platform === "win32" ? "npx.cmd" : "npx",
         ["vsce", "ls", "--no-dependencies"],
