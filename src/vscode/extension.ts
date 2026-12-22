@@ -193,6 +193,15 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     vscode.workspace.onDidCloseTextDocument((document) => {
       surface.forget(document);
     }),
+    // An undo or File: Revert that brings a file back to its saved text drops the unsaved
+    // edits Lingr may have shown. Typing leaves a file unsaved, so it never starts this (P-1).
+    vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
+      if (!settings.enabled || document.isDirty || contentChanges.length === 0) return;
+      const shown = surface.shown(document.uri);
+      if (shown !== undefined && shown.version !== document.version) {
+        void surface.refresh(document, "revert");
+      }
+    }),
   );
   watchWorkspace(context, {
     folders,

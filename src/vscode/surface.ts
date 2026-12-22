@@ -12,7 +12,8 @@ import type { RemovedLines } from "./codelens";
 import type { Decorations } from "./decorations";
 import type { Folder, Folders } from "./folders";
 
-export type RefreshReason = "open" | "save" | "disk" | "git" | "settings" | "toggle" | "clear";
+export type RefreshReason =
+  "open" | "save" | "revert" | "disk" | "git" | "settings" | "toggle" | "clear";
 
 export interface RefreshEvent {
   uri: string;

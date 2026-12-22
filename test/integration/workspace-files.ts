@@ -15,6 +15,7 @@ export const WORKSPACE_FILES: Record<string, string> = {
   "incoming/commit.py": "a\nc\n",
   "incoming/background.py": "a\nc\n",
   "incoming/front.py": "f\n",
+  "incoming/revert.py": "a\nb\n",
   "removing/deleted.py": "a\nb\nc\n",
   "removing/commit.py": "a\nb\nc\n",
   "lens/external.py": "keep\ngone\nend\n",

@@ -1,5 +1,6 @@
 import * as assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
+import * as vscode from "vscode";
 import { PALETTES } from "../../src/core/palette";
 import type { LingrApi } from "../../src/vscode/extension";
 import type { RefreshEvent } from "../../src/vscode/surface";
@@ -10,6 +11,7 @@ import {
   commit,
   inWorkspace,
   open,
+  setText,
   setTextAndSave,
   sleep,
   untilIncoming,
@@ -76,6 +78,20 @@ suite("FR-1 Incoming lines", () => {
     await open("incoming/background.py");
 
     await untilIncoming(lingr, editor.document.uri, []);
+  });
+
+  test("AC-1.1, AC-2.1: discarding unsaved edits clears what Lingr showed for them", async () => {
+    const editor = await open("incoming/revert.py");
+    await setText(editor, "a\nnew\n");
+    // Coming back to the file works out its unsaved text.
+    await open("incoming/front.py");
+    await open("incoming/revert.py");
+    await untilIncoming(lingr, editor.document.uri, [1]);
+
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+
+    await untilIncoming(lingr, editor.document.uri, []);
+    assert.deepEqual(lingr.shown(editor.document.uri)?.marks, []);
   });
 
   test("AC-1.3: every line of an untracked new file shows as incoming", async () => {
