@@ -9,6 +9,7 @@ import {
   closeAll,
   commit,
   inWorkspace,
+  openFile,
   openView,
   resetSettings,
   setSetting,
@@ -110,6 +111,38 @@ suite("FR-9 Lingr view", () => {
     assert.ok(style.palette === "light" || style.palette === "dark");
     assert.equal(style.removing, PALETTES[style.palette].removing);
     assert.equal(style.ghost, PALETTES[style.palette].ghost);
+  });
+
+  test("AC-9.2: a view follows its file when the file is renamed in the editor", async () => {
+    const { source } = await openView("view/before.py");
+    const renamed = vscode.Uri.file(inWorkspace("view/after.py"));
+    const edit = new vscode.WorkspaceEdit();
+    edit.renameFile(source.document.uri, renamed);
+    assert.ok(await vscode.workspace.applyEdit(edit));
+    try {
+      const viewOf = (uri: vscode.Uri) =>
+        vscode.window.visibleTextEditors.find(
+          (editor) =>
+            editor.document.uri.scheme === "lingr" && editor.document.uri.query === uri.toString(),
+        );
+      await until(() => Promise.resolve(viewOf(renamed) !== undefined)).catch(() => {
+        throw new Error(
+          `views open: ${vscode.window.visibleTextEditors.map((e) => e.document.uri.toString()).join(", ")}`,
+        );
+      });
+      assert.equal(viewOf(source.document.uri), undefined);
+
+      const editor = await openFile(renamed.fsPath);
+      await setTextAndSave(editor, "b1\nb2\nadded\n");
+      const view = viewOf(renamed);
+      assert.ok(view !== undefined);
+      await untilViewText(view, (lines) => lines.includes("added"));
+    } finally {
+      await closeAll();
+      const back = new vscode.WorkspaceEdit();
+      back.renameFile(renamed, vscode.Uri.file(inWorkspace("view/before.py")));
+      await vscode.workspace.applyEdit(back);
+    }
   });
 
   test("AC-9.3: scroll sync holds through unsaved lines and stays put once both editors stop", async () => {

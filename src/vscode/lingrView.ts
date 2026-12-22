@@ -3,6 +3,7 @@
 import * as vscode from "vscode";
 import { describeMark } from "../core/attribution/describe";
 import { splitLines } from "../core/diff/diff";
+import { renamedPath } from "../core/view/rename";
 import { colorsFor, type PaletteName } from "../core/palette";
 import type { Settings } from "../core/settings";
 import {
@@ -74,6 +75,17 @@ export function sourceOf(view: vscode.Uri): vscode.Uri {
   return vscode.Uri.parse(view.query);
 }
 
+/** Where `source` is after `oldUri`, the file or a folder holding it, became `newUri`. */
+function renamedTo(
+  source: vscode.Uri,
+  oldUri: vscode.Uri,
+  newUri: vscode.Uri,
+): vscode.Uri | undefined {
+  if (source.scheme !== oldUri.scheme || source.authority !== oldUri.authority) return undefined;
+  const path = renamedPath(source.path, oldUri.path, newUri.path);
+  return path === undefined ? undefined : newUri.with({ path });
+}
+
 export class LingrView
   implements vscode.TextDocumentContentProvider, vscode.HoverProvider, vscode.Disposable
 {
@@ -132,6 +144,9 @@ export class LingrView
       vscode.window.onDidChangeTextEditorVisibleRanges((event) => {
         this.#scrolled(event.textEditor);
       }),
+      vscode.workspace.onDidRenameFiles((event) => {
+        void this.#renamed(event.files).catch(options.report);
+      }),
     );
   }
 
@@ -142,22 +157,48 @@ export class LingrView
       void vscode.window.showInformationMessage("Lingr: open a file to see its Lingr view.");
       return;
     }
-    if (this.#options.surface.shown(source.document.uri) === undefined) {
-      await this.#options.surface.refresh(source.document, "open");
+    await this.#show(source.document, vscode.ViewColumn.Beside);
+  }
+
+  /** Shows the view of `source` in `column`, without taking the focus. */
+  async #show(source: vscode.TextDocument, column: vscode.ViewColumn): Promise<void> {
+    if (this.#options.surface.shown(source.uri) === undefined) {
+      await this.#options.surface.refresh(source, "open");
     }
-    let document = await vscode.workspace.openTextDocument(viewUriFor(source.document.uri));
-    if (document.languageId !== source.document.languageId) {
-      document = await vscode.languages.setTextDocumentLanguage(
-        document,
-        source.document.languageId,
-      );
+    let document = await vscode.workspace.openTextDocument(viewUriFor(source.uri));
+    if (document.languageId !== source.languageId) {
+      document = await vscode.languages.setTextDocumentLanguage(document, source.languageId);
     }
     await vscode.window.showTextDocument(document, {
-      viewColumn: vscode.ViewColumn.Beside,
+      viewColumn: column,
       preview: false,
       preserveFocus: true,
     });
     this.#paintDocument(document);
+  }
+
+  /**
+   * AC-9.2: a file renamed in the editor, or inside a renamed folder, takes its open views
+   * with it: each is replaced, in its place, by the view of the file's new name.
+   */
+  async #renamed(files: readonly { oldUri: vscode.Uri; newUri: vscode.Uri }[]): Promise<void> {
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const view = tab.input instanceof vscode.TabInputText ? tab.input.uri : undefined;
+        if (view?.scheme !== VIEW_SCHEME) continue;
+        const source = sourceOf(view);
+        const moved = files
+          .map(({ oldUri, newUri }) => renamedTo(source, oldUri, newUri))
+          .find((uri) => uri !== undefined);
+        if (moved === undefined) continue;
+        await vscode.window.tabGroups.close(tab, true);
+        const document = await vscode.workspace.openTextDocument(moved).then(
+          (opened) => opened,
+          () => undefined,
+        );
+        if (document !== undefined) await this.#show(document, group.viewColumn);
+      }
+    }
   }
 
   provideTextDocumentContent(uri: vscode.Uri): string {

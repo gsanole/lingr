@@ -38,6 +38,7 @@ export const WORKSPACE_FILES: Record<string, string> = {
     "",
   ),
   "view/header.py": "h1\nh2\nh3\n",
+  "view/before.py": "b1\nb2\n",
   "view/click.py": "c1\nc2\nc3\n",
   "view/readonly.py": "r1\nr2\n",
   "view/removing.py": "x\ny\nz\n",
