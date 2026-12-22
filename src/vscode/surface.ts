@@ -4,6 +4,7 @@
 import * as vscode from "vscode";
 import { splitLines } from "../core/diff/diff";
 import { fileGhosts } from "../core/ghosts/file";
+import { renamedFrom } from "../core/git/renames";
 import { sessionGhostsEnd } from "../core/ghosts/session";
 import { skipReason } from "../core/limits";
 import type { Settings } from "../core/settings";
@@ -181,20 +182,25 @@ export class Surface implements vscode.Disposable {
       return;
     }
     const now = (this.#options.now ?? Date.now)();
-    const [working, ghosts] = await Promise.all([
-      this.#working(folder, path, current),
+    const ghostsOf = (headPath?: string) =>
       fileGhosts({
         store: folder.store,
         commits: folder.inRepository
           ? { git: folder.git, reader: folder.reader, head: () => folder.head() }
           : undefined,
         path,
+        ...(headPath === undefined ? {} : { headPath }),
         current,
         now,
         sessionLookbackMinutes: settings.sessionLookbackMinutes,
         commitLookback: settings.commitLookback,
-      }),
+      });
+    const [{ working, headPath }, ghostsHere] = await Promise.all([
+      this.#working(folder, path, current),
+      ghostsOf(),
     ]);
+    // A file renamed since HEAD: its commit ghosts are under its old path (AC-4.4).
+    const ghosts = headPath === path ? ghostsHere : await ghostsOf(headPath);
     // Lingr was turned off, or the document closed, while this ran.
     if (this.#gone(document)) return;
     const end = sessionGhostsEnd(ghosts, settings.sessionLookbackMinutes);
@@ -224,12 +230,25 @@ export class Surface implements vscode.Disposable {
     });
   }
 
-  /** The file against HEAD; a file HEAD lacks is all incoming if git knows it (AC-1.3). */
-  async #working(folder: Folder, path: string, current: string): Promise<WorkingChanges> {
-    if (!folder.inRepository) return NOTHING;
+  /**
+   * The file against HEAD, and where HEAD has it. A file renamed since is compared with its
+   * old path (AC-4.4); any other file HEAD lacks is all incoming if git knows it (AC-1.3).
+   */
+  async #working(
+    folder: Folder,
+    path: string,
+    current: string,
+  ): Promise<{ working: WorkingChanges; headPath: string }> {
+    if (!folder.inRepository) return { working: NOTHING, headPath: path };
     const head = await folder.headText(path);
-    if (head !== undefined) return workingChanges(head, current);
-    return (await folder.knows(path)) ? workingChanges(undefined, current) : NOTHING;
+    if (head !== undefined) return { working: workingChanges(head, current), headPath: path };
+    const from = await renamedFrom(folder.git, path, current, (old) => folder.headText(old));
+    const before = from === undefined ? undefined : await folder.headText(from);
+    if (from !== undefined && before !== undefined) {
+      return { working: workingChanges(before, current), headPath: from };
+    }
+    const known = await folder.knows(path);
+    return { working: known ? workingChanges(undefined, current) : NOTHING, headPath: path };
   }
 
   /**

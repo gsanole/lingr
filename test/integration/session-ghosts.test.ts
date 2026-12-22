@@ -6,7 +6,7 @@ import { CommitReader } from "../../src/core/git/reader";
 import { gitRunner } from "../../src/core/git/runner";
 import type { Ghost } from "../../src/core/model";
 import { SnapshotStore } from "../../src/core/snapshots/store";
-import { writeFile } from "node:fs/promises";
+import { rename, rm, writeFile } from "node:fs/promises";
 import {
   activateLingr,
   closeAll,
@@ -23,9 +23,11 @@ import {
   sleep,
   untilLenses,
   untilSnapshot,
+  until,
   untilWatcherLive,
   workspaceRoot,
 } from "./workspace";
+import type { LingrApi } from "../../src/vscode/extension";
 
 const run = promisify(execFile);
 const MINUTE = 60_000;
@@ -46,8 +48,44 @@ async function ghostsOf(path: string, current: string, now = Date.now()): Promis
 }
 
 suite("FR-3 Session ghosts, end to end", () => {
-  suiteSetup(activateLingr);
+  let lingr: LingrApi;
+  suiteSetup(async () => {
+    lingr = await activateLingr();
+  });
   teardown(closeAll);
+
+  test("AC-4.4: a file renamed and not yet committed keeps its commit ghosts and removed lines", async () => {
+    const git = (...args: string[]) => run("git", args, { cwd: workspaceRoot() });
+    await writeFile(inWorkspace("rename/p.py"), "r1\nr3\nr4\nr5\n");
+    await writeFile(inWorkspace("rename/s.py"), "s1\ns3\ns4\n");
+    await commit(["rename/p.py", "rename/s.py"], "Drop r2 and s2");
+    try {
+      // With git mv, and with a plain move as an agent or the editor makes it.
+      await git("mv", "rename/p.py", "rename/q.py");
+      await writeFile(inWorkspace("rename/q.py"), "r1\nr3\nr5\n");
+      await rename(inWorkspace("rename/s.py"), inWorkspace("rename/t.py"));
+      await writeFile(inWorkspace("rename/t.py"), "s1\ns4\n");
+
+      for (const [path, ghost, removed] of [
+        ["rename/q.py", "r2", "r4"],
+        ["rename/t.py", "s2", "s3"],
+      ] as const) {
+        const uri = (await open(path)).document.uri;
+        const marks = () => lingr.shown(uri)?.marks.map((mark) => `${mark.state} ${mark.text}`);
+        // Lingr may see the commit a moment after the file opens: wait for what it settles on.
+        await until(() =>
+          Promise.resolve(marks()?.sort().join() === `ghost ${ghost},removing ${removed}`),
+        ).catch(() => assert.fail(`${path}: ${JSON.stringify(marks())}`));
+        assert.deepEqual(lingr.shown(uri)?.incoming, [], path);
+      }
+    } finally {
+      await closeAll();
+      await git("reset", "-q", "--", "rename");
+      await rm(inWorkspace("rename/q.py"), { force: true });
+      await rm(inWorkspace("rename/t.py"), { force: true });
+      await git("checkout", "-q", "--", "rename");
+    }
+  });
 
   test("AC-3.2: a session ghost goes away by itself once it is older than the look-back", async () => {
     // The line was removed 58 s ago and the look-back is 1 minute: the ghost has 2 s left.

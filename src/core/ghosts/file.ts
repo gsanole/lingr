@@ -20,6 +20,8 @@ export interface FileGhostRequest {
   };
   /** Workspace-relative, `/`-separated. */
   path: string;
+  /** Where HEAD has the file, when it was renamed since (AC-4.4); `path` when absent. */
+  headPath?: string;
   /** The file's text now, saved or not. */
   current: string;
   now: number;
@@ -53,12 +55,17 @@ export async function fileGhosts(request: FileGhostRequest): Promise<Ghost[]> {
 }
 
 async function commitGhostsOf(
-  { path, current, commitLookback }: FileGhostRequest,
+  { path, headPath, current, commitLookback }: FileGhostRequest,
   commits: FileGhostRequest["commits"],
 ): Promise<Ghost[]> {
   if (commits === undefined) return [];
   // A repository with no commit yet has no HEAD, and so no commit ghosts.
   const head = await (commits.head?.() ?? readHead(commits.git).catch(() => undefined));
   if (head === undefined) return [];
-  return readCommitGhosts(commits.reader, { path, head, current, lookback: commitLookback });
+  return readCommitGhosts(commits.reader, {
+    path: headPath ?? path,
+    head,
+    current,
+    lookback: commitLookback,
+  });
 }
