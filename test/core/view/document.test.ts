@@ -169,6 +169,22 @@ describe("AC-9.3 Scroll sync through unsaved edits", () => {
     expect(lineMapping(["a", "X", "Y", "b"], ["a", "P", "Q", "b"])).toEqual([0, 1, 2, 3]);
     expect(lineMapping(["a", "X", "Y", "Z", "b"], ["a", "P", "b"])).toEqual([0, 1, 2, 2, 2]);
   });
+
+  test("AC-9.3: every line maps inside the other text, in order, and lines both share map to each other", async () => {
+    const lines = fc.array(fc.constantFrom("a", "b", "c", "d", "e"), { maxLength: 30 });
+    await fc.assert(
+      fc.property(lines, lines, (from, to) => {
+        const map = lineMapping(from, to);
+        expect(map).toHaveLength(from.length);
+        for (const [i, line] of map.entries()) {
+          expect(line).toBeGreaterThanOrEqual(0);
+          expect(line).toBeLessThanOrEqual(Math.max(0, to.length - 1));
+          if (i > 0) expect(line).toBeGreaterThanOrEqual(map[i - 1] ?? 0);
+        }
+        expect(lineMapping(from, from)).toEqual(from.map((_, i) => i));
+      }),
+    );
+  });
 });
 
 describe("T-6 Invariant 1 against the rendered Lingr view", () => {

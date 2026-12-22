@@ -412,6 +412,25 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("a.py")).toHaveLength(1);
   });
 
+  test("AC-7.3: a write made after a save began still waits for that save, which it may be part of", async () => {
+    let modified = 0;
+    const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
+    r.saving(file("a.py"), "mine\n");
+    // Half of the save's write, or another tool's write, seen while the save runs.
+    await writeFile(file("a.py"), "mi");
+    clock += 10;
+    modified = clock;
+    r.changed(file("a.py"));
+    clock += BATCH_MS;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+
+    await writeFile(file("a.py"), "mine\n");
+    await r.saved(file("a.py"));
+    expect(await sources("a.py")).toEqual([{ text: "mine\n", source: "you" }]);
+  });
+
   test("AC-7.3: a save that never completes holds back disk changes for at most 5 s", async () => {
     const { recorder: r, scheduler } = recorder();
     r.saving("a.py");
