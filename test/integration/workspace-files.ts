@@ -25,6 +25,7 @@ export const WORKSPACE_FILES: Record<string, string> = {
   "toggle/toggle.py": "t1\nt2\n",
   "view/open.py": "o1\no2\n",
   "view/shown.py": "one\ntwo\nthree\nfour\n",
+  "view/restyled.py": "one\ntwo\nthree\n",
   "view/long.py": Array.from({ length: 300 }, (_, i) => `row_${String(i)} = ${String(i)}\n`).join(
     "",
   ),

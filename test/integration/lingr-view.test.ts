@@ -53,6 +53,28 @@ suite("FR-9 Lingr view", () => {
     assert.equal(lingr.viewClicks().lookback, clicksBefore);
   });
 
+  test("AC-9.2: a line that only changes kind is painted in its new color", async () => {
+    const { view } = await openView("view/restyled.py");
+    const before = [headerText(LOOKBACK), "one", "two", "three"];
+    await untilViewText(view, (lines) => lines.join("\n") === before.join("\n"));
+    await until(() => Promise.resolve(lingr.viewPainted(view.document.uri)?.removing.length === 0));
+
+    // Removing "two" leaves the view's text as it was: only the line's kind changes.
+    await writeFile(inWorkspace("view/restyled.py"), "one\nthree\n");
+    await until(() =>
+      Promise.resolve(lingr.viewLines(view.document.uri)?.[2]?.kind === "removing"),
+    );
+    assert.deepEqual(view.document.getText().split("\n"), before);
+
+    await until(() =>
+      Promise.resolve(lingr.viewPainted(view.document.uri)?.removing.join() === "2"),
+    ).catch(() => {
+      throw new Error(
+        `the view still paints ${JSON.stringify(lingr.viewPainted(view.document.uri))}`,
+      );
+    });
+  });
+
   test("AC-9.2: the view shows real, incoming, being-removed and ghost lines in palette colors with age labels", async () => {
     await writeFile(inWorkspace("view/shown.py"), "one\nthree\nfour\n");
     await untilSnapshot("view/shown.py", "one\nthree\nfour\n", "external");
