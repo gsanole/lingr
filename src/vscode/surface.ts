@@ -38,6 +38,8 @@ export interface SurfaceOptions {
   lenses: RemovedLines;
   settings: () => Settings;
   report: (error: unknown) => void;
+  /** Files whose Lingr view is on screen: they count as shown too (FR-9). */
+  viewSources?: () => readonly vscode.Uri[];
   now?: () => number;
 }
 
@@ -84,13 +86,21 @@ export class Surface implements vscode.Disposable {
     return next;
   }
 
-  /** Refreshes every document shown in an editor, or those `which` selects. */
+  /**
+   * Refreshes every document on screen, or those `which` selects. What is known of the others
+   * is dropped, so they are worked out again when they come back on screen.
+   */
   async refreshVisible(
     reason: RefreshReason,
     which: (document: vscode.TextDocument) => boolean = () => true,
   ): Promise<void> {
-    const documents = new Set(vscode.window.visibleTextEditors.map((editor) => editor.document));
-    await Promise.all([...documents].filter(which).map((d) => this.refresh(d, reason)));
+    const documents = (await this.#onScreen()).filter(which);
+    const keys = new Set(documents.map((document) => document.uri.toString()));
+    for (const document of vscode.workspace.textDocuments) {
+      const key = document.uri.toString();
+      if (!keys.has(key) && which(document)) this.#shown.delete(key);
+    }
+    await Promise.all(documents.map((document) => this.refresh(document, reason)));
   }
 
   /** The editors on screen changed: paint what is known, and work out what is not. */
@@ -99,8 +109,31 @@ export class Surface implements vscode.Disposable {
     for (const editor of vscode.window.visibleTextEditors) {
       const shown = this.shown(editor.document.uri);
       if (shown !== undefined) this.#paint(editor, shown);
-      if (shown?.version !== editor.document.version) void this.refresh(editor.document, "open");
     }
+    void this.#onScreen().then((documents) => {
+      for (const document of documents) {
+        if (this.shown(document.uri)?.version !== document.version) {
+          void this.refresh(document, "open");
+        }
+      }
+    }, this.#options.report);
+  }
+
+  /** Files shown in an editor, or through their Lingr view. */
+  async #onScreen(): Promise<vscode.TextDocument[]> {
+    const documents = new Map<string, vscode.TextDocument>();
+    for (const { document } of vscode.window.visibleTextEditors) {
+      if (document.uri.scheme === "file") documents.set(document.uri.toString(), document);
+    }
+    for (const source of this.#options.viewSources?.() ?? []) {
+      if (documents.has(source.toString())) continue;
+      // The source's own tab may be closed: its document is opened again, without an editor.
+      const document = await Promise.resolve(vscode.workspace.openTextDocument(source)).catch(
+        () => undefined,
+      );
+      if (document !== undefined) documents.set(source.toString(), document);
+    }
+    return [...documents.values()];
   }
 
   forget(document: vscode.TextDocument): void {

@@ -12,6 +12,7 @@ import { watchWorkspace } from "./events";
 import {
   LingrView,
   OPEN_VIEW,
+  sourceOf,
   VIEW_SCHEME,
   type Painted,
   type ViewLineReport,
@@ -103,6 +104,10 @@ export function activate(context: vscode.ExtensionContext): LingrApi {
     lenses,
     settings: () => settings,
     report,
+    viewSources: () =>
+      vscode.window.visibleTextEditors
+        .filter((editor) => editor.document.uri.scheme === VIEW_SCHEME)
+        .map((editor) => sourceOf(editor.document.uri)),
   });
   const view = new LingrView({
     surface,

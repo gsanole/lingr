@@ -201,6 +201,22 @@ suite("FR-9 Lingr view", () => {
     assert.match(text, /Being removed, not committed yet · You or in-editor tool · just now/);
   });
 
+  test("FR-9: the view follows changes on disk while its source's tab is hidden", async () => {
+    await untilWatcherLive();
+    const { view } = await openView("view/hidden.py");
+    const body = (lines: string[]): string => lines.slice(1).join("\n");
+    await untilViewText(view, (lines) => body(lines) === "v1\nv2\nv3");
+    // Another file takes the source's place in its column; the view stays visible.
+    await vscode.window.showTextDocument(
+      await vscode.workspace.openTextDocument(inWorkspace("view/open.py")),
+      { viewColumn: vscode.ViewColumn.One },
+    );
+
+    await writeFile(inWorkspace("view/hidden.py"), "v1\nv3\nv4\n");
+
+    await untilViewText(view, (lines) => body(lines) === "v1\nv2\nv3\nv4");
+  });
+
   test("AC-9.6: the view is read-only", async () => {
     const { view } = await openView("view/readonly.py");
     const before = await untilViewText(view, (lines) => lines.slice(1).join("\n") === "r1\nr2");

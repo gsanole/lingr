@@ -11,6 +11,7 @@ import {
   inWorkspace,
   open,
   setTextAndSave,
+  sleep,
   untilIncoming,
 } from "./workspace";
 
@@ -62,6 +63,19 @@ suite("FR-1 Incoming lines", () => {
       last.ms <= 200,
       `updating after the commit took ${last.ms.toFixed(1)} ms; processes: ${processes}`,
     );
+  });
+
+  test("AC-1.2: a commit made while the file is in a background tab shows when it comes back", async () => {
+    const editor = await open("incoming/background.py");
+    await setTextAndSave(editor, "a\nb\nc\n");
+    await untilIncoming(lingr, editor.document.uri, [1]);
+    await open("incoming/front.py");
+
+    await commit(["incoming/background.py"], "Add b in the background");
+    await sleep(500);
+    await open("incoming/background.py");
+
+    await untilIncoming(lingr, editor.document.uri, []);
   });
 
   test("AC-1.3: every line of an untracked new file shows as incoming", async () => {
