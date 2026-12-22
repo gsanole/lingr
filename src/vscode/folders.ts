@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import * as vscode from "vscode";
 import { gitKnows, type Repository, type Workspace } from "../core/eligibility";
 import { GitHealth } from "../core/git/health";
-import { gitDirs, readHead, type GitDirs } from "../core/git/head";
+import { gitDirs, headFromFiles, readHead, type GitDirs } from "../core/git/head";
 import { CommitReader, headVersion, insideGitRepository } from "../core/git/reader";
 import { type Git, gitRunner, resolveGitPath } from "../core/git/runner";
 import { Recorder } from "../core/snapshots/recorder";
@@ -66,9 +66,23 @@ export class Folder implements vscode.Disposable {
     return this.#head;
   }
 
-  /** The file's text at HEAD, read once per commit (P-4); undefined when HEAD lacks it. */
-  async headText(path: string): Promise<string | undefined> {
-    const head = await this.head();
+  /**
+   * HEAD as git's files say now, without waiting for git's watcher to report a checkout
+   * (AC-3.1). Asks `head()` when the files cannot say, as with packed refs.
+   */
+  async currentHead(): Promise<string | undefined> {
+    if (!this.inRepository) return undefined;
+    const fromFiles =
+      this.dirs === undefined ? undefined : await headFromFiles(this.dirs).catch(() => undefined);
+    return fromFiles ?? this.head();
+  }
+
+  /**
+   * The file's text at HEAD, or at the commit `at`, read once per commit (P-4); undefined
+   * when that commit lacks it.
+   */
+  async headText(path: string, at?: string): Promise<string | undefined> {
+    const head = at ?? (await this.head());
     if (head === undefined) return undefined;
     const key = `${head}\0${path}`;
     let text = this.#headTexts.get(key);
@@ -222,8 +236,8 @@ export class Folders implements vscode.Disposable {
         new Recorder({
           store,
           workspace,
-          baseline: (path) => self.headText(path),
-          head: () => self.head(),
+          baseline: (path, head) => self.headText(path, head),
+          head: () => self.currentHead(),
           unsaved: unsavedText,
           active: enabled,
           recorded,

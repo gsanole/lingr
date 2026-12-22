@@ -19,9 +19,12 @@ export const SAVE_WAIT_MS = 5_000;
 export interface RecorderOptions {
   store: Pick<SnapshotStore, "write">;
   workspace: Workspace;
-  /** The file's git HEAD version, if it has one (D-5). */
-  baseline: (path: string) => Promise<string | undefined>;
-  /** The commit HEAD points at; undefined outside git or before the first commit. */
+  /** The file's version at the commit `head`, or at HEAD when absent, if it has one (D-5). */
+  baseline: (path: string, head?: string) => Promise<string | undefined>;
+  /**
+   * The commit HEAD points at now, as git's own files say, not as last seen; undefined outside
+   * git or before the first commit.
+   */
   head?: () => Promise<string | undefined>;
   now?: () => number;
   /** Runs `action` after `ms` milliseconds; returns a function that cancels it. */
@@ -192,7 +195,8 @@ export class Recorder {
     const before = this.#heads.has(path) ? this.#heads.get(path) : await this.#startHead;
     // Without git, or before the first commit, nothing is checked out.
     if (head === undefined || before === undefined || head === before) return false;
-    const text = await this.#options.baseline(path);
+    // HEAD's text as of the HEAD just read: one remembered from before the checkout is not it.
+    const text = await this.#options.baseline(path, head);
     return text !== undefined && Buffer.from(text, "utf8").equals(content);
   }
 
@@ -231,12 +235,13 @@ export class Recorder {
 
   async #write(path: string, content: Uint8Array, source: SnapshotSource): Promise<void> {
     const time = this.#now();
+    const head = await this.#head();
     await this.#options.store.write(path, content, {
       time,
       source,
-      baseline: () => this.#options.baseline(path),
+      baseline: () => this.#options.baseline(path, head),
     });
-    this.#heads.set(path, await this.#head());
+    this.#heads.set(path, head);
   }
 
   #enqueue(step: () => Promise<void>): Promise<void> {

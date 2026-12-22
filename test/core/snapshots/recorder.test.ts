@@ -126,6 +126,32 @@ describe("D-5 Recording saves and disk changes", () => {
     ]);
   });
 
+  test("AC-3.1: a checkout is compared with the text of the HEAD it moved to, not an older one", async () => {
+    const heads: Record<string, string> = { main: "a\nb\nc\n", feature: "a\nfeature\n" };
+    let head = "main";
+    const { recorder: r, scheduler } = recorder({
+      head: () => Promise.resolve(head),
+      // Asked for no HEAD in particular, the editor may still answer for the one before.
+      baseline: (_path, at) => Promise.resolve(heads[at ?? "main"]),
+    });
+    for (const [text, now] of [
+      ["a\nb\nc\nagent\n", "main"],
+      ["a\nfeature\n", "feature"],
+    ]) {
+      head = now ?? head;
+      await writeFile(file("a.py"), text ?? "");
+      r.changed(file("a.py"));
+      scheduler.fire();
+      await r.idle();
+    }
+
+    expect((await sources("a.py")).map((s) => s.source)).toEqual([
+      "baseline",
+      "external",
+      "baseline",
+    ]);
+  });
+
   test("AC-3.1: without a HEAD, a disk change that matches nothing in git stays External", async () => {
     const { recorder: r, scheduler } = recorder({ head: () => Promise.resolve(undefined) });
     await writeFile(file("a.py"), "a\n");
