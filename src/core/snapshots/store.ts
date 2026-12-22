@@ -176,14 +176,24 @@ export class SnapshotStore {
     await appendFile(this.#indexPath(path), `${separator}${JSON.stringify(entry)}\n`);
   }
 
-  /** The file's snapshots, oldest first. Snapshots whose object is gone are left out. */
-  history(path: string): Promise<StoredSnapshot[]> {
+  /**
+   * The file's snapshots, oldest first. Snapshots whose object is gone are left out. With
+   * `since`, older snapshots are left out too, except the last one before it, which the first
+   * snapshot after it changed (P-2: only what can still show a ghost is read).
+   */
+  history(path: string, options: { since?: number } = {}): Promise<StoredSnapshot[]> {
     return this.#serial(async () => {
       const snapshots: StoredSnapshot[] = [];
       if (!(await this.#safe()) || !(await notLinked(this.#indexPath(path), false))) {
         return snapshots;
       }
-      for (const { time, hash, source } of parseIndex(await this.#readIndex(path))) {
+      let entries = parseIndex(await this.#readIndex(path));
+      const { since } = options;
+      if (since !== undefined) {
+        const after = entries.findIndex((entry) => entry.time >= since);
+        entries = entries.slice(Math.max(0, (after === -1 ? entries.length : after) - 1));
+      }
+      for (const { time, hash, source } of entries) {
         const object = await readFile(join(this.#dir, "objects", `${hash}.gz`)).catch(
           () => undefined,
         );

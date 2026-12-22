@@ -338,6 +338,27 @@ describe("FR-12 Snapshot store", () => {
 
     expect(await indexOf("a.py")).toHaveLength(1);
   });
+  test("AC-3.2: history since a time holds the last snapshot before it and every one after", async () => {
+    const store = new SnapshotStore(root);
+    for (const [text, minutesAgo] of [
+      ["a\n", 300],
+      ["b\n", 200],
+      ["c\n", 90],
+      ["d\n", 30],
+      ["e\n", 5],
+    ] as const) {
+      await store.write("a.py", text, { time: NOW - minutesAgo * 60_000, source: "you" });
+    }
+
+    const texts = async (since?: number) =>
+      (await store.history("a.py", since === undefined ? {} : { since })).map((s) => s.text);
+
+    expect(await texts()).toEqual(["a\n", "b\n", "c\n", "d\n", "e\n"]);
+    expect(await texts(NOW - 60 * 60_000)).toEqual(["c\n", "d\n", "e\n"]);
+    expect(await texts(NOW)).toEqual(["e\n"]);
+    expect(await texts(NOW - 999 * 60_000)).toEqual(["a\n", "b\n", "c\n", "d\n", "e\n"]);
+  });
+
   describe("a store folder that is a link is never used (AC-12.1, AC-12.3)", () => {
     // A cloned repository can commit .lingr/ links pointing anywhere; Lingr must not write
     // or delete through them.

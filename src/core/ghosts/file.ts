@@ -33,7 +33,7 @@ export async function fileGhosts(request: FileGhostRequest): Promise<Ghost[]> {
   // what keeps the file's highlights waiting (AC-1.2).
   const [fromCommits, history] = await Promise.all([
     commitGhostsOf(request, commits),
-    store.history(path),
+    store.history(path, { since: now - request.sessionLookbackMinutes * 60_000 }),
   ]);
   // A baseline is a HEAD version: the first, or one git checked out, as in a branch switch.
   // The history starts again at the last one, so lines that vanished then are not ghosts.

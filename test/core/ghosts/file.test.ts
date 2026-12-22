@@ -142,6 +142,20 @@ describe("FR-3, FR-4 Ghosts of one file", () => {
     ]);
   });
 
+  test("P-2: only snapshots that can still show a ghost are read", async () => {
+    const asked: unknown[] = [];
+    const store = {
+      history: (path: string, options?: { since?: number }) => {
+        asked.push([path, options]);
+        return Promise.resolve([]);
+      },
+    };
+
+    await fileGhosts({ ...options, store, path: "a.py", current: "x\n" });
+
+    expect(asked).toEqual([["a.py", { since: NOW - 60 * MINUTE }]]);
+  });
+
   test("AC-3.1: outside a git repository, or before the first commit, only session ghosts show", async () => {
     const { dir } = await repo(fixture().write("a.py", "a\n"));
     const store = new SnapshotStore(dir);
