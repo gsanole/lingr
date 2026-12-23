@@ -73,8 +73,11 @@ export class Recorder {
   readonly #options: RecorderOptions;
   /** Hash of each file's last editor save whose disk write has not been seen yet. */
   readonly #saved = new Map<string, string>();
-  /** When each save being written stops holding back disk changes, by absolute path. */
-  readonly #saving = new Map<string, number>();
+  /**
+   * Each save being written, by absolute path: when it began, when it stops holding back disk
+   * changes, and the hash of the text it writes when known.
+   */
+  readonly #saving = new Map<string, { start: number; until: number; hash?: string }>();
   /** Pending batch of each file, by absolute path. */
   readonly #batches = new Map<string, () => void>();
   /** Files whose batch waits for the quiet their last write's modified time asks for. */
@@ -92,11 +95,20 @@ export class Recorder {
     this.#options = options;
   }
 
-  /** The editor is about to write `file`: its disk change waits for `saved` (D-5). */
-  saving(file: string): void {
+  /**
+   * The editor is about to write `file`, with `text` when known: its disk change waits for
+   * `saved` (D-5). A disk change that cannot be this save, written before it began with other
+   * text, does not wait, so a save VS Code refuses holds nothing back (AC-7.3).
+   */
+  saving(file: string, text?: string): void {
     if (!this.#active()) return;
     this.#startHead ??= this.#head();
-    this.#saving.set(this.#absolute(file), this.#now() + SAVE_WAIT_MS);
+    const start = this.#now();
+    this.#saving.set(this.#absolute(file), {
+      start,
+      until: start + SAVE_WAIT_MS,
+      ...(text === undefined ? {} : { hash: sha256(Buffer.from(text, "utf8")) }),
+    });
   }
 
   /**
@@ -136,13 +148,13 @@ export class Recorder {
 
   async #external(file: string): Promise<void> {
     if (!this.#active()) return;
-    if (this.#savingNow(file)) {
+    const written = await (this.#options.modified ?? lastWritten)(file);
+    if (this.#savingNow(file) && !this.#beforeSave(file, written)) {
       // The editor's save of this file is not recorded yet: look again once it may be.
       this.changed(file);
       return;
     }
-    this.#saving.delete(file);
-    const written = await (this.#options.modified ?? lastWritten)(file);
+    if (!this.#savingNow(file)) this.#saving.delete(file);
     const quiet = written === undefined ? BATCH_MS : this.#now() - written;
     if (quiet >= 0 && quiet < BATCH_MS) {
       // A write the watcher has not reported yet: wait until the file is quiet for 300 ms.
@@ -154,7 +166,17 @@ export class Recorder {
     }
     this.#quieting.delete(file);
     const eligible = await readEligible(this.#options.workspace, file);
-    if (this.#savingNow(file)) {
+    if (
+      this.#savingNow(file) &&
+      !(
+        eligible.ok &&
+        this.#beforeSave(
+          file,
+          await (this.#options.modified ?? lastWritten)(file),
+          eligible.content,
+        )
+      )
+    ) {
       // The editor began a save while the file was read, so what was read may be that save.
       this.changed(file);
       return;
@@ -218,7 +240,20 @@ export class Recorder {
   /** Whether an editor save of `file` has begun and still holds back its disk changes. */
   #savingNow(file: string): boolean {
     const saving = this.#saving.get(file);
-    return saving !== undefined && saving > this.#now();
+    return saving !== undefined && saving.until > this.#now();
+  }
+
+  /**
+   * Whether the file on disk, last written at `written`, is from before the save in progress
+   * began and, once read, is not the text that save writes: then it is not that save, which
+   * need not be waited for.
+   */
+  #beforeSave(file: string, written: number | undefined, content?: Uint8Array): boolean {
+    const saving = this.#saving.get(file);
+    if (saving?.hash === undefined || written === undefined || written >= saving.start) {
+      return false;
+    }
+    return content === undefined || sha256(content) !== saving.hash;
   }
 
   #active(): boolean {

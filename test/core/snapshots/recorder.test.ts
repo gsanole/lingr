@@ -387,6 +387,50 @@ describe("D-5 Recording saves and disk changes", () => {
     expect(await sources("a.py")).toEqual([{ text: "mine\n", source: "you" }]);
   });
 
+  test("AC-7.3: a write from before a save began is recorded at once, so a refused save holds nothing back", async () => {
+    let modified = 0;
+    const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
+    // The agent writes; 10 ms later the user saves, and VS Code refuses: the disk is newer.
+    await writeFile(file("a.py"), "agent\n");
+    modified = clock;
+    r.changed(file("a.py"));
+    clock += 10;
+    r.saving(file("a.py"), "mine\n");
+    clock += BATCH_MS - 10;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([{ text: "agent\n", source: "external" }]);
+
+    // The save's own text is the save's, whatever its modified time says (coarse clocks).
+    r.saving(file("a.py"), "saved\n");
+    await writeFile(file("a.py"), "saved\n");
+    modified = clock - 1_000;
+    r.changed(file("a.py"));
+    clock += BATCH_MS;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toHaveLength(1);
+  });
+
+  test("AC-7.3: a write made after a save began still waits for that save, which it may be part of", async () => {
+    let modified = 0;
+    const { recorder: r, scheduler } = recorder({ modified: () => Promise.resolve(modified) });
+    r.saving(file("a.py"), "mine\n");
+    // Half of the save's write, or another tool's write, seen while the save runs.
+    await writeFile(file("a.py"), "mi");
+    clock += 10;
+    modified = clock;
+    r.changed(file("a.py"));
+    clock += BATCH_MS;
+    scheduler.fire();
+    await r.idle();
+    expect(await sources("a.py")).toEqual([]);
+
+    await writeFile(file("a.py"), "mine\n");
+    await r.saved(file("a.py"));
+    expect(await sources("a.py")).toEqual([{ text: "mine\n", source: "you" }]);
+  });
+
   test("AC-7.3: a save that never completes holds back disk changes for at most 5 s", async () => {
     const { recorder: r, scheduler } = recorder();
     r.saving("a.py");

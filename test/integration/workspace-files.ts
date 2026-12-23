@@ -34,7 +34,11 @@ export const WORKSPACE_FILES: Record<string, string> = {
   "view/long.py": Array.from({ length: 300 }, (_, i) => `row_${String(i)} = ${String(i)}\n`).join(
     "",
   ),
+  "view/typing.py": Array.from({ length: 300 }, (_, i) => `row_${String(i)} = ${String(i)}\n`).join(
+    "",
+  ),
   "view/header.py": "h1\nh2\nh3\n",
+  "view/before.py": "b1\nb2\n",
   "view/click.py": "c1\nc2\nc3\n",
   "view/readonly.py": "r1\nr2\n",
   "view/removing.py": "x\ny\nz\n",
