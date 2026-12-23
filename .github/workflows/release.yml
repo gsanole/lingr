@@ -20,6 +20,9 @@ jobs:
     name: Package and publish
     needs: ci
     runs-on: ubuntu-latest
+    env:
+      # Only whether the token exists, so no step but the publish step sees the token itself.
+      HAS_VSCE_PAT: ${{ secrets.VSCE_PAT != '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -39,7 +42,12 @@ jobs:
           if [ "$tag" != "$version" ]; then echo "flags=--pre-release" >> "$GITHUB_OUTPUT"; fi
       - name: Package
         run: npx vsce package --no-dependencies ${{ steps.version.outputs.flags }} --out lingr.vsix
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lingr-vsix
+          path: lingr.vsix
       - name: Publish to the VS Code Marketplace
+        if: env.HAS_VSCE_PAT == 'true'
         run: npx vsce publish ${{ steps.version.outputs.flags }} --packagePath lingr.vsix
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
@@ -47,7 +55,8 @@ jobs:
         run: npx ovsx publish lingr.vsix ${{ steps.version.outputs.flags }}
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: lingr-vsix
-          path: lingr.vsix
+      - name: Say when the Marketplace needs a hand upload
+        if: env.HAS_VSCE_PAT != 'true'
+        run: >-
+          echo "No VSCE_PAT secret: upload the lingr-vsix artifact of this run to the
+          VS Code Marketplace by hand." >> "$GITHUB_STEP_SUMMARY"
