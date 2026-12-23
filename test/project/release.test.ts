@@ -68,9 +68,9 @@ const MARKETPLACE_CATEGORIES = [
 ];
 
 describe("T-7 Pre-release listing and package", () => {
-  test("T-7: the manifest is ready for the 0.9.0 pre-release listing", async () => {
+  test("T-7: the manifest is ready for the 0.9.1 pre-release listing", async () => {
     const pkg = await manifest();
-    expect(pkg.version).toBe("0.9.0");
+    expect(pkg.version).toBe("0.9.1");
     expect(pkg.publisher).toBe("gsanole");
     expect(pkg.displayName).toBe("Lingr");
     expect(pkg.description.length).toBeGreaterThan(40);
