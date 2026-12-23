@@ -51,6 +51,17 @@ describe("NFR-C Compatibility", () => {
     expect(release).toMatch(/ovsx publish lingr\.vsix/);
   });
 
+  test("C-2: a release without a Marketplace token still publishes to Open VSX and keeps the .vsix", async () => {
+    const release = await readText(".github/workflows/release.yml");
+    // The token is optional: without it the Marketplace step is skipped (the human uploads
+    // the kept .vsix by hand) and Open VSX still gets the same file.
+    expect(release).toMatch(/HAS_VSCE_PAT: \$\{\{ secrets\.VSCE_PAT != '' \}\}/);
+    expect(release).toMatch(/if: env\.HAS_VSCE_PAT == 'true'\n\s+run: npx vsce publish/);
+    const kept = release.indexOf("actions/upload-artifact");
+    expect(kept).toBeGreaterThan(release.indexOf("vsce package"));
+    expect(kept).toBeLessThan(release.indexOf("vsce publish"));
+  });
+
   test("C-3: CI tests Windows, macOS and Linux", async () => {
     const ci = await readText(".github/workflows/ci.yml");
     expect(ci).toMatch(/os: \[ubuntu-latest, macos-latest, windows-latest\]/);
