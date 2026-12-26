@@ -2,7 +2,7 @@
   "name": "lingr",
   "displayName": "Lingr",
   "description": "Code that lingers. See code being added, code being removed, and code removed in recent history, right where it lived.",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "publisher": "gsanole",
   "license": "MIT",
   "repository": {
