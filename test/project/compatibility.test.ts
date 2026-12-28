@@ -62,6 +62,14 @@ describe("NFR-C Compatibility", () => {
     expect(kept).toBeLessThan(release.indexOf("vsce publish"));
   });
 
+  test("C-2: a release run keeps one .vsix to download, named lingr-vsix", async () => {
+    // The release runs CI too, so CI's own package check must not also be called lingr-vsix.
+    const release = await readText(".github/workflows/release.yml");
+    const ci = await readText(".github/workflows/ci.yml");
+    expect(release.match(/name: lingr-vsix$/gm)).toHaveLength(1);
+    expect(ci).not.toMatch(/name: lingr-vsix$/m);
+  });
+
   test("C-3: CI tests Windows, macOS and Linux", async () => {
     const ci = await readText(".github/workflows/ci.yml");
     expect(ci).toMatch(/os: \[ubuntu-latest, macos-latest, windows-latest\]/);

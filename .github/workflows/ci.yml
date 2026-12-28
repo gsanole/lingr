@@ -28,10 +28,10 @@ jobs:
         run: npm audit --audit-level=high
       - name: Package the way a release does (T-7)
         run: npx vsce package --no-dependencies --pre-release --out lingr.vsix
-      - name: Keep the package for download
+      - name: Keep the package check for download (the release keeps its own lingr-vsix)
         uses: actions/upload-artifact@v7
         with:
-          name: lingr-vsix
+          name: lingr-vsix-ci-check
           path: lingr.vsix
           if-no-files-found: error
 
