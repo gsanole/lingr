@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { PALETTES } from "../../src/core/palette";
 import type { LingrApi } from "../../src/vscode/extension";
 import type { RefreshEvent } from "../../src/vscode/surface";
+import { recordTiming } from "../helpers/perf";
 import { timeline, traceProcesses } from "./gitTrace";
 import {
   activateLingr,
@@ -37,33 +38,49 @@ suite("FR-1 Incoming lines", () => {
   });
 
   test("AC-1.2: committing an incoming line removes its highlight within budget", async () => {
+    // T-4: the budget (P-2, 200 ms) is checked against the median of 20 commits, so one slow
+    // moment on a busy machine is not mistaken for Lingr being slow.
     const editor = await open("incoming/commit.py");
-    await setTextAndSave(editor, "a\nb\nc\n");
-    await untilIncoming(lingr, editor.document.uri, [1]);
-    const refreshes: (RefreshEvent & { end: number })[] = [];
-    const listener = lingr.onDidRefresh((event) => {
-      if (event.uri === editor.document.uri.toString()) {
-        refreshes.push({ ...event, end: performance.now() });
+    const uri = editor.document.uri;
+    const samples: number[] = [];
+    let slowest = { ms: -1, processes: "" };
+    let text = "a\nc\n";
+    for (let run = 0; run < 20; run++) {
+      const added = run === 0 ? 1 : text.split("\n").length - 1;
+      text = run === 0 ? "a\nb\nc\n" : `${text}n${String(run)}\n`;
+      await setTextAndSave(editor, text);
+      await untilIncoming(lingr, uri, [added]);
+      const refreshes: (RefreshEvent & { end: number })[] = [];
+      const listener = lingr.onDidRefresh((event) => {
+        if (event.uri === uri.toString()) refreshes.push({ ...event, end: performance.now() });
+      });
+      const trace = traceProcesses();
+      try {
+        await commit(["incoming/commit.py"], `Add line ${String(added + 1)}`);
+        await untilIncoming(lingr, uri, []);
+      } finally {
+        listener.dispose();
+        trace.stop();
       }
-    });
-    const trace = traceProcesses();
-
-    try {
-      await commit(["incoming/commit.py"], "Add b");
-      await untilIncoming(lingr, editor.document.uri, []);
-    } finally {
-      listener.dispose();
-      trace.stop();
+      const last = refreshes.at(-1);
+      assert.ok(last, "the commit made Lingr work the file out again");
+      samples.push(last.ms);
+      if (last.ms > slowest.ms) {
+        // The processes running while Lingr worked the file out, logged for the timing trend.
+        slowest = {
+          ms: last.ms,
+          processes: timeline(trace.processes, last.end - last.ms, last.end),
+        };
+      }
     }
-
-    const last = refreshes.at(-1);
-    assert.ok(last, "the commit made Lingr work the file out again");
-    // The processes running while Lingr worked the file out, logged for the timing trend.
-    const processes = timeline(trace.processes, last.end - last.ms, last.end);
-    console.log(`AC-1.2 timing: ${last.ms.toFixed(1)} ms; ${processes}`);
+    const value = await recordTiming("AC-1.2", samples);
+    const all = samples.map((ms) => ms.toFixed(0)).join(", ");
+    console.log(
+      `AC-1.2 timing: median ${value.toFixed(1)} ms of [${all}]; slowest: ${slowest.processes}`,
+    );
     assert.ok(
-      last.ms <= 200,
-      `updating after the commit took ${last.ms.toFixed(1)} ms; processes: ${processes}`,
+      value <= 200,
+      `updating after a commit took a median ${value.toFixed(1)} ms: [${all}]`,
     );
   });
 
