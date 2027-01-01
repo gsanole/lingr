@@ -183,7 +183,7 @@
     "vscode:prepublish": "node esbuild.mjs --production"
   },
   "dependencies": {
-    "diff": "9.0.0"
+    "diff": "10.0.1"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
